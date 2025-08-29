@@ -309,7 +309,6 @@ impl Protocol for UniswapV4 {
         _mh: Option<String>,
         payload: serde_json::Value,
     ) -> Result<()> {
-        // Accept the same shapes as actions for replays (add_liquidity/swap/remove)
         let msg: UniMsg = serde_json::from_value(payload)?;
         match msg {
             UniMsg::AddLiquidity {

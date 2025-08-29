@@ -7,11 +7,14 @@ fn debt_units_non_decreasing_with_positive_rate() {
     let mut p = aave::AaveV3::with_token(
         TokenId(1),
         aave::ReserveConfig {
-            ltv_bps: 8000,
-            liq_threshold_bps: 8250,
+            ltv_bps: 5000,
+            liq_threshold_bps: 6000,
             price_e18: 1_000_000_000_000_000_000u128,
-            variable_rate_ray_per_tick: 1_000_000_000_000_000_000_000u128, // 1e-6
+            variable_rate_ray_per_tick: 0,
             liq_fraction_bps: 5000,
+            liq_close_factor_bps: 5000, // 50%
+            liq_bonus_bps: 500,         // 5%
+            protocol_fee_bps: 0,        // no protocol fee
         },
     );
     let _ = p

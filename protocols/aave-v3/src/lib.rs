@@ -4,7 +4,18 @@ use serde::{Deserialize, Serialize};
 
 use ank_accounting::{Timestamp, TokenId, UserId};
 use ank_math::{ray_div, ray_mul, wad_mul, RAY};
-use ank_protocol::{Action, Event, ExecOutcome, Protocol}; // WAD not needed
+use ank_protocol::{Action, Event, ExecOutcome, Protocol};
+
+const WAD: u128 = 1_000_000_000_000_000_000u128;
+
+#[inline]
+fn wad_div(a: u128, b: u128) -> u128 {
+    if b == 0 {
+        0
+    } else {
+        a.saturating_mul(WAD) / b
+    }
+}
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct ReserveConfig {
@@ -12,7 +23,11 @@ pub struct ReserveConfig {
     pub liq_threshold_bps: u16,
     pub price_e18: u128,
     pub variable_rate_ray_per_tick: u128,
-    pub liq_fraction_bps: u16, // NEW: fraction of debt liquidated when HF<1.0 (e.g., 5000=50%)
+    pub liq_fraction_bps: u16, // legacy; unused in the new flow but kept for compat
+    // --- New Aave-like parameters ---
+    pub liq_close_factor_bps: u16, // e.g., 5000 = 50% max repay per liquidation
+    pub liq_bonus_bps: u16,        // e.g., 500 = 5% bonus collateral to liquidator
+    pub protocol_fee_bps: u16,     // e.g., 100 = 1% of seized collateral to protocol
 }
 
 #[derive(Clone, Debug)]
@@ -44,8 +59,18 @@ impl Reserve {
         }
         self.last_update_ts = ts;
     }
+    // value_e18 = units * price_e18  (no 1e18 division)
     fn units_to_value_e18(&self, units: u128) -> u128 {
-        wad_mul(units, self.cfg.price_e18)
+        units.saturating_mul(self.cfg.price_e18)
+    }
+
+    // units = value_e18 / price_e18
+    fn value_to_units(&self, value_e18: u128) -> u128 {
+        if self.cfg.price_e18 == 0 {
+            0
+        } else {
+            value_e18 / self.cfg.price_e18
+        }
     }
 }
 
@@ -60,13 +85,34 @@ pub struct AaveV3 {
     reserves: IndexMap<TokenId, Reserve>,
     users: IndexMap<UserId, UserPos>,
     last_events: Vec<String>,
+    // new: protocol treasury (collateral fees accumulated)
+    treasury: IndexMap<TokenId, u128>,
+    // new: auto-liq pass (set false to disable)
+    auto_liquidate: bool,
 }
 
 impl AaveV3 {
-    pub fn with_token(token: TokenId, cfg: ReserveConfig) -> Self {
+    pub fn with_token(token: TokenId, mut cfg: ReserveConfig) -> Self {
         let mut me = Self::default();
+        // sensible defaults if not provided
+        if cfg.liq_close_factor_bps == 0 {
+            cfg.liq_close_factor_bps = 5000;
+        }
+        if cfg.liq_bonus_bps == 0 {
+            cfg.liq_bonus_bps = 500;
+        }
         me.reserves.insert(token, Reserve::new(cfg));
+        me.auto_liquidate = true;
         me
+    }
+    pub fn add_token(&mut self, token: TokenId, mut cfg: ReserveConfig) {
+        if cfg.liq_close_factor_bps == 0 {
+            cfg.liq_close_factor_bps = 5000;
+        }
+        if cfg.liq_bonus_bps == 0 {
+            cfg.liq_bonus_bps = 500;
+        }
+        self.reserves.insert(token, Reserve::new(cfg));
     }
     fn pos_mut(&mut self, u: UserId) -> &mut UserPos {
         self.users.entry(u).or_default()
@@ -76,8 +122,243 @@ impl AaveV3 {
             .get_mut(&t)
             .ok_or_else(|| anyhow::anyhow!("unknown reserve {:?}", t.0))
     }
-    pub fn add_token(&mut self, token: TokenId, cfg: ReserveConfig) {
-        self.reserves.insert(token, Reserve::new(cfg));
+
+    fn user_dep_val(&self, user: UserId) -> u128 {
+        let mut v = 0u128;
+        if let Some(p) = self.users.get(&user) {
+            for (t, u) in p.deposits.iter() {
+                if let Some(r) = self.reserves.get(t) {
+                    v = v.saturating_add(u.saturating_mul(r.cfg.price_e18));
+                }
+            }
+        }
+        v
+    }
+    fn user_dep_adj(&self, user: UserId) -> u128 {
+        // Sum_i (collateral_i_value * liq_threshold_i/10000)
+        let mut v = 0u128;
+        if let Some(p) = self.users.get(&user) {
+            for (t, u) in p.deposits.iter() {
+                if let Some(r) = self.reserves.get(t) {
+                    let val = u.saturating_mul(r.cfg.price_e18);
+                    v = v.saturating_add(
+                        val.saturating_mul(r.cfg.liq_threshold_bps as u128) / 10_000,
+                    );
+                }
+            }
+        }
+        v
+    }
+
+    fn user_debt_val(&self, user: UserId) -> u128 {
+        let mut v = 0u128;
+        if let Some(p) = self.users.get(&user) {
+            for (t, s) in p.scaled_debts.iter() {
+                if let Some(r) = self.reserves.get(t) {
+                    let units = ray_mul(*s, r.variable_borrow_index_ray);
+                    v = v.saturating_add(units.saturating_mul(r.cfg.price_e18));
+                }
+            }
+        }
+        v
+    }
+    fn health_factor_bps(&self, user: UserId) -> u64 {
+        let adj = self.user_dep_adj(user);
+        let debt = self.user_debt_val(user);
+        if debt == 0 {
+            return u64::MAX;
+        }
+        ((adj.saturating_mul(10_000)) / debt).min(u64::MAX as u128) as u64
+    }
+
+    fn pick_largest_debt(&self, user: UserId) -> Option<(TokenId, u128 /*units*/, u128 /*value*/)> {
+        let p = self.users.get(&user)?;
+        let mut best: Option<(TokenId, u128, u128)> = None;
+        for (t, s) in p.scaled_debts.iter() {
+            let r = self.reserves.get(t)?;
+            let units = ray_mul(*s, r.variable_borrow_index_ray);
+            if units == 0 {
+                continue;
+            }
+            let val = r.units_to_value_e18(units);
+            if val == 0 {
+                continue;
+            }
+            match best {
+                None => best = Some((*t, units, val)),
+                Some((_, _, bv)) if val > bv => best = Some((*t, units, val)),
+                _ => {}
+            }
+        }
+        best
+    }
+
+    fn pick_largest_collateral(
+        &self,
+        user: UserId,
+    ) -> Option<(TokenId, u128 /*units*/, u128 /*value*/)> {
+        let p = self.users.get(&user)?;
+        let mut best: Option<(TokenId, u128, u128)> = None;
+        for (t, u) in p.deposits.iter() {
+            let r = self.reserves.get(t)?;
+            if *u == 0 {
+                continue;
+            }
+            let val = r.units_to_value_e18(*u);
+            match best {
+                None => best = Some((*t, *u, val)),
+                Some((_, _, bv)) if val > bv => best = Some((*t, *u, val)),
+                _ => {}
+            }
+        }
+        best
+    }
+
+    /// Core liquidation math (no wallet effects). Returns (repaid_units, seized_units, fee_units).
+    fn liquidate_internal(
+        &mut self,
+        victim: UserId,
+        debt_t: TokenId,
+        coll_t: TokenId,
+        desired_repay_units: u128,
+    ) -> Result<(u128, u128, u128)> {
+        // Indices & reserves
+        let (idx_debt, cfg_debt, cfg_coll);
+        {
+            let r_d = self
+                .reserves
+                .get(&debt_t)
+                .ok_or_else(|| anyhow::anyhow!("unknown debt token"))?;
+            let r_c = self
+                .reserves
+                .get(&coll_t)
+                .ok_or_else(|| anyhow::anyhow!("unknown collateral token"))?;
+            idx_debt = r_d.variable_borrow_index_ray;
+            cfg_debt = r_d.cfg;
+            cfg_coll = r_c.cfg;
+        }
+
+        // Victim position snapshots
+        let (cur_scaled, coll_units);
+        {
+            let p = self
+                .users
+                .get(&victim)
+                .ok_or_else(|| anyhow::anyhow!("no position"))?;
+            cur_scaled = p.scaled_debts.get(&debt_t).copied().unwrap_or(0);
+            coll_units = p.deposits.get(&coll_t).copied().unwrap_or(0);
+        }
+        if cur_scaled == 0 || coll_units == 0 {
+            return Ok((0, 0, 0));
+        }
+        let cur_debt_units = ray_mul(cur_scaled, idx_debt);
+        if cur_debt_units == 0 {
+            return Ok((0, 0, 0));
+        }
+
+        // Close factor cap
+        let close_cap =
+            (cur_debt_units.saturating_mul(cfg_debt.liq_close_factor_bps as u128)) / 10_000u128;
+
+        // Cap by collateral availability (consider bonus)
+        let repay_units_by_close = core::cmp::min(desired_repay_units, close_cap);
+
+        let repay_val = |units: u128| -> u128 { units.saturating_mul(cfg_debt.price_e18) };
+        let seize_units_from_repay = |units: u128| -> u128 {
+            // seize_value = repay_val * (1 + bonus)
+            let rep_v = repay_val(units);
+            let seize_v =
+                rep_v.saturating_mul(10_000u128 + cfg_coll.liq_bonus_bps as u128) / 10_000u128;
+            if cfg_coll.price_e18 == 0 {
+                0
+            } else {
+                seize_v / cfg_coll.price_e18
+            }
+        };
+
+        // Max repay allowed by available collateral:
+        // deposit_value / (1+bonus) -> max repay value -> / price_debt -> max repay units
+        let coll_val = coll_units.saturating_mul(cfg_coll.price_e18);
+        let denom = 10_000u128 + (cfg_coll.liq_bonus_bps as u128);
+        let max_repay_val_by_coll = if denom == 0 {
+            0
+        } else {
+            coll_val.saturating_mul(10_000) / denom
+        };
+        let max_repay_units_by_coll = if cfg_debt.price_e18 == 0 {
+            0
+        } else {
+            max_repay_val_by_coll / cfg_debt.price_e18
+        };
+
+        let repay_units_eff = repay_units_by_close
+            .min(max_repay_units_by_coll)
+            .min(cur_debt_units);
+        if repay_units_eff == 0 {
+            return Ok((0, 0, 0));
+        }
+
+        let seize_units_total = seize_units_from_repay(repay_units_eff).min(coll_units);
+        if seize_units_total == 0 {
+            return Ok((0, 0, 0));
+        }
+
+        // Protocol fee taken from seized collateral
+        let fee_units =
+            (seize_units_total.saturating_mul(cfg_coll.protocol_fee_bps as u128)) / 10_000u128;
+        let seized_to_liquidator = seize_units_total.saturating_sub(fee_units);
+
+        // Apply: decrease victim debt & collateral
+        let repay_scaled = ray_div(repay_units_eff, idx_debt);
+        {
+            let p = self.pos_mut(victim);
+            // debt
+            let cur_s = p.scaled_debts.get(&debt_t).copied().unwrap_or(0);
+            p.scaled_debts
+                .insert(debt_t, cur_s.saturating_sub(repay_scaled));
+            // collateral
+            let cur_c = p.deposits.get(&coll_t).copied().unwrap_or(0);
+            p.deposits
+                .insert(coll_t, cur_c.saturating_sub(seize_units_total));
+        }
+
+        // accrue fee to protocol treasury
+        let entry = self.treasury.entry(coll_t).or_default();
+        *entry = entry.saturating_add(fee_units);
+
+        self.last_events.push(format!(
+            "liquidation victim={} debt={} coll={} repay_units={} seized_units={} fee_units={}",
+            victim, debt_t.0, coll_t.0, repay_units_eff, seized_to_liquidator, fee_units
+        ));
+
+        Ok((repay_units_eff, seized_to_liquidator, fee_units))
+    }
+
+    /// Auto pass: if HF<1, pick (largest debt, largest collateral) and liquidate up to close factor.
+    fn auto_liquidate_if_needed(&mut self, ts: Timestamp) -> Result<()> {
+        if !self.auto_liquidate {
+            return Ok(());
+        }
+        // accrue is already done by caller
+        let victims: Vec<UserId> = self.users.keys().copied().collect();
+        for u in victims {
+            let hf = self.health_factor_bps(u);
+            if hf >= 10_000 {
+                continue;
+            } // HF >= 1
+            if let (Some((d_t, d_units, _)), Some((c_t, _, _))) =
+                (self.pick_largest_debt(u), self.pick_largest_collateral(u))
+            {
+                // desired repay = full closeCap; internal will cap by collateral too
+                let r = self.reserves.get(&d_t).unwrap();
+                let close_cap =
+                    d_units.saturating_mul(r.cfg.liq_close_factor_bps as u128) / 10_000u128;
+                let _ = self.liquidate_internal(u, d_t, c_t, close_cap)?;
+                self.last_events
+                    .push(format!("auto_liquidate u={} ts={}", u, ts));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -102,18 +383,101 @@ enum AaveMsg {
         #[serde(deserialize_with = "de_u128_any")]
         amount: u128,
     },
-    #[serde(rename = "set_price")]
-    SetPrice {
-        token: u32,
-        #[serde(deserialize_with = "de_u128_any")]
-        price_e18: u128,
-    },
     #[serde(rename = "withdraw")]
     Withdraw {
         token: u32,
         #[serde(deserialize_with = "de_u128_any")]
         amount: u128,
     },
+    #[serde(rename = "set_price")]
+    SetPrice {
+        token: u32,
+        #[serde(deserialize_with = "de_u128_any")]
+        price_e18: u128,
+    },
+    // --- New: external liquidator action (like Aave's liquidationCall) ---
+    #[serde(rename = "liquidate")]
+    Liquidate {
+        target_user: u32,
+        debt_token: u32,
+        collateral_token: u32,
+        #[serde(deserialize_with = "de_u128_any")]
+        repay_units: u128,
+    },
+}
+
+// -------- Historical/admin events (for `apply_historical`) --------
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct PriceItem {
+    token: u32,
+    #[serde(deserialize_with = "de_u128_any")]
+    price_e18: u128,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind")]
+enum AaveHist {
+    // Existing/typical admin ops
+    #[serde(rename = "set_price")]
+    SetPrice {
+        token: u32,
+        #[serde(deserialize_with = "de_u128_any")]
+        price_e18: u128,
+    },
+    #[serde(rename = "set_variable_borrow_rate")]
+    SetVarRate {
+        token: u32,
+        #[serde(deserialize_with = "de_u128_any")]
+        ray_per_tick: u128,
+    },
+
+    // Add/modify reserve config
+    #[serde(rename = "add_reserve")]
+    AddReserve {
+        token: u32,
+        ltv_bps: u16,
+        liq_threshold_bps: u16,
+        #[serde(deserialize_with = "de_u128_any")]
+        price_e18: u128,
+        #[serde(deserialize_with = "de_u128_any")]
+        variable_rate_ray_per_tick: u128,
+        liq_fraction_bps: u16,
+        liq_close_factor_bps: u16,
+        liq_bonus_bps: u16,
+        protocol_fee_bps: u16,
+    },
+    #[serde(rename = "set_ltv_bps")]
+    SetLtv { token: u32, ltv_bps: u16 },
+    #[serde(rename = "set_liq_threshold_bps")]
+    SetLiqThreshold { token: u32, liq_threshold_bps: u16 },
+    #[serde(rename = "set_liq_fraction_bps")]
+    SetLiqFraction { token: u32, liq_fraction_bps: u16 },
+    #[serde(rename = "set_close_factor_bps")]
+    SetCloseFactor {
+        token: u32,
+        liq_close_factor_bps: u16,
+    },
+    #[serde(rename = "set_liq_bonus_bps")]
+    SetLiqBonus { token: u32, liq_bonus_bps: u16 },
+    #[serde(rename = "set_protocol_fee_bps")]
+    SetProtocolFee { token: u32, protocol_fee_bps: u16 },
+
+    // Force-set index (e.g., to sync with chain snapshot)
+    #[serde(rename = "set_index_ray")]
+    SetIndexRay {
+        token: u32,
+        #[serde(deserialize_with = "de_u128_any")]
+        var_borrow_index_ray: u128,
+    },
+
+    // Batch prices
+    #[serde(rename = "set_prices")]
+    SetPrices { items: Vec<PriceItem> },
+
+    // Toggle auto liq
+    #[serde(rename = "set_auto_liquidate")]
+    SetAutoLiquidate { enabled: bool },
 }
 
 // Allow "1234" strings for u128 in JSON
@@ -159,54 +523,8 @@ impl Protocol for AaveV3 {
         }
         self.last_events.clear();
 
-        // simple single-asset model: check each (user, token) pair
-        for (u, p) in self.users.iter_mut() {
-            for (t, dep_units) in p.deposits.clone() {
-                let r = match self.reserves.get(&t) {
-                    Some(x) => x,
-                    None => continue,
-                };
-                let price = r.cfg.price_e18;
-                let lt_bps = r.cfg.liq_threshold_bps as u128;
-
-                let scaled = p.scaled_debts.get(&t).copied().unwrap_or(0);
-                if scaled == 0 {
-                    continue;
-                }
-                let debt_units = ank_math::ray_mul(scaled, r.variable_borrow_index_ray);
-
-                let dep_val = ank_math::wad_mul(dep_units, price);
-                let debt_val = ank_math::wad_mul(debt_units, price);
-                if debt_val == 0 {
-                    continue;
-                }
-                let hf_num = dep_val.saturating_mul(lt_bps) / 10_000u128;
-                let hf_lt_one = hf_num < debt_val;
-
-                if hf_lt_one {
-                    // repay fraction of debt (min with deposits)
-                    let frac = r.cfg.liq_fraction_bps as u128;
-                    let repay_units =
-                        core::cmp::min(debt_units.saturating_mul(frac) / 10_000u128, dep_units);
-                    if repay_units > 0 {
-                        // reduce scaled debt by repay_units / idx
-                        let idx = r.variable_borrow_index_ray;
-                        let repay_scaled = ank_math::ray_div(repay_units, idx);
-                        let cur_scaled = p.scaled_debts.get(&t).copied().unwrap_or(0);
-                        p.scaled_debts
-                            .insert(t, cur_scaled.saturating_sub(repay_scaled));
-                        // seize deposits
-                        let cur_dep = p.deposits.get(&t).copied().unwrap_or(0);
-                        p.deposits.insert(t, cur_dep.saturating_sub(repay_units));
-                        self.last_events.push(format!(
-                            "liquidation u={} token={} repay_units={}",
-                            u, t.0, repay_units
-                        ));
-                    }
-                }
-            }
-        }
-        Ok(())
+        // Aave-like: do NOT implicitly liquidate unless auto_liquidate is enabled
+        self.auto_liquidate_if_needed(ts)
     }
 
     fn execute(&mut self, ts: Timestamp, user: UserId, action: Action) -> Result<ExecOutcome> {
@@ -240,7 +558,6 @@ impl Protocol for AaveV3 {
 
                     AaveMsg::Deposit { token, amount } => {
                         let t = TokenId(token);
-                        // mutate user pos only (no other borrows active)
                         let p = self.pos_mut(user);
                         *p.deposits.entry(t).or_default() = p
                             .deposits
@@ -248,7 +565,6 @@ impl Protocol for AaveV3 {
                             .copied()
                             .unwrap_or(0)
                             .saturating_add(amount);
-                        // take from wallet
                         out.delta.0.insert(t, -(amount as i128));
                         out.events
                             .push(Event::Info(format!("deposit {:?} {}", t.0, amount)));
@@ -269,25 +585,24 @@ impl Protocol for AaveV3 {
                             // deposits
                             for (t, units) in pos.deposits.iter() {
                                 if let Some(r) = self.reserves.get(t) {
-                                    let val = ank_math::wad_mul(*units, r.cfg.price_e18);
+                                    let val = units.saturating_mul(r.cfg.price_e18);
                                     let adj =
-                                        (val.saturating_mul(r.cfg.ltv_bps as u128)) / 10_000u128;
+                                        val.saturating_mul(r.cfg.ltv_bps as u128) / 10_000u128;
                                     coll_adj = coll_adj.saturating_add(adj);
                                 }
                             }
                             // debts
                             for (t, scaled) in pos.scaled_debts.iter() {
                                 if let Some(r) = self.reserves.get(t) {
-                                    let units =
-                                        ank_math::ray_mul(*scaled, r.variable_borrow_index_ray);
-                                    let val = ank_math::wad_mul(units, r.cfg.price_e18);
+                                    let units = ray_mul(*scaled, r.variable_borrow_index_ray);
+                                    let val = units.saturating_mul(r.cfg.price_e18);
                                     debt_val = debt_val.saturating_add(val);
                                 }
                             }
                         }
-                        let new_borrow_val = ank_math::wad_mul(amount, r_b.cfg.price_e18);
+                        let new_borrow_val = amount.saturating_mul(r_b.cfg.price_e18);
                         if debt_val.saturating_add(new_borrow_val) > coll_adj {
-                            anyhow::bail!(
+                            bail!(
                                 "exceeds LTV: debt={} + new={} > coll_adj={}",
                                 debt_val,
                                 new_borrow_val,
@@ -295,10 +610,9 @@ impl Protocol for AaveV3 {
                             );
                         }
 
-                        // proceed with borrow (existing path): add scaled debt units for t_b and credit wallet
                         let p = self.users.entry(user).or_default();
                         let idx = self.reserves.get(&t_b).unwrap().variable_borrow_index_ray;
-                        let add_scaled = ank_math::ray_div(amount, idx);
+                        let add_scaled = ray_div(amount, idx);
                         *p.scaled_debts.entry(t_b).or_default() = p
                             .scaled_debts
                             .get(&t_b)
@@ -342,7 +656,8 @@ impl Protocol for AaveV3 {
                         // --- 3) mutate user position
                         {
                             let p = self.pos_mut(user);
-                            p.scaled_debts.insert(t, cur_scaled - pay_scaled);
+                            p.scaled_debts
+                                .insert(t, cur_scaled.saturating_sub(pay_scaled));
                         }
                         // take from wallet
                         out.delta.0.insert(t, -(pay_units as i128));
@@ -350,9 +665,8 @@ impl Protocol for AaveV3 {
                             .push(Event::Info(format!("repay {:?} {}", t.0, pay_units)));
                         Ok(out)
                     }
-                    AaveMsg::Withdraw { token, amount } => {
-                        use ank_math::WAD;
 
+                    AaveMsg::Withdraw { token, amount } => {
                         let t = TokenId(token);
                         let r = self
                             .reserves
@@ -366,17 +680,17 @@ impl Protocol for AaveV3 {
                             .ok_or_else(|| anyhow::anyhow!("no position"))?;
                         let cur_dep_units = p.deposits.get(&t).copied().unwrap_or(0);
                         if amount == 0 || amount > cur_dep_units {
-                            anyhow::bail!("withdraw exceeds deposited units");
+                            bail!("withdraw exceeds deposited units");
                         }
 
-                        // 2) Compute current debt value and current adjusted collateral value (using liq_threshold)
+                        // 2) Check HF after withdrawal (aggregate across assets)
                         let mut debt_val: u128 = 0;
                         let mut coll_adj: u128 = 0;
 
                         // deposits → adjusted by liq_threshold_bps
                         for (tk, units) in p.deposits.iter() {
                             if let Some(rr) = self.reserves.get(tk) {
-                                let val = ank_math::wad_mul(*units, rr.cfg.price_e18);
+                                let val = units.saturating_mul(rr.cfg.price_e18);
                                 let adj = val.saturating_mul(rr.cfg.liq_threshold_bps as u128)
                                     / 10_000u128;
                                 coll_adj = coll_adj.saturating_add(adj);
@@ -385,33 +699,27 @@ impl Protocol for AaveV3 {
                         // debts → full value
                         for (tk, scaled) in p.scaled_debts.iter() {
                             if let Some(rr) = self.reserves.get(tk) {
-                                let units =
-                                    ank_math::ray_mul(*scaled, rr.variable_borrow_index_ray);
-                                let val = ank_math::wad_mul(units, rr.cfg.price_e18);
+                                let units = ray_mul(*scaled, rr.variable_borrow_index_ray);
+                                let val = units.saturating_mul(rr.cfg.price_e18);
                                 debt_val = debt_val.saturating_add(val);
                             }
                         }
 
-                        // 3) Max value we can remove from adjusted collateral without HF<1:
-                        //    We need (coll_adj' >= debt_val) ⇒ coll_adj - removed_adj >= debt_val
-                        //    removed_adj_max = coll_adj - debt_val  (floored at 0)
-                        let removed_adj_max = coll_adj.saturating_sub(debt_val);
-
-                        // 4) Requested withdrawal "amount" has value V = amount * price.
-                        //    Its adjusted value impact = V * lt / 10_000.
-                        let req_val = ank_math::wad_mul(amount, r.cfg.price_e18);
+                        // 3) Requested withdrawal adjusted impact:
+                        let req_val = amount.saturating_mul(r.cfg.price_e18);
                         let req_val_adj =
                             req_val.saturating_mul(r.cfg.liq_threshold_bps as u128) / 10_000u128;
 
+                        let removed_adj_max = coll_adj.saturating_sub(debt_val);
                         if req_val_adj > removed_adj_max {
-                            anyhow::bail!(
+                            bail!(
                                 "withdraw would violate HF: requested_adj={} > allowed_adj={}",
                                 req_val_adj,
                                 removed_adj_max
                             );
                         }
 
-                        // 5) Apply: reduce user deposits, credit wallet
+                        // 4) Apply: reduce user deposits, credit wallet
                         let p_mut = self.users.get_mut(&user).unwrap();
                         let cur = p_mut.deposits.get(&t).copied().unwrap_or(0);
                         p_mut.deposits.insert(t, cur.saturating_sub(amount));
@@ -423,9 +731,221 @@ impl Protocol for AaveV3 {
                         )));
                         Ok(out)
                     }
+
+                    AaveMsg::Liquidate {
+                        target_user,
+                        debt_token,
+                        collateral_token,
+                        repay_units,
+                    } => {
+                        // Actor (user) pays debt_token units and receives collateral with bonus minus fee.
+                        let victim = target_user as UserId;
+                        let d_t = TokenId(debt_token);
+                        let c_t = TokenId(collateral_token);
+
+                        let (repaid_units, seized_to_liq, _fee_units) =
+                            self.liquidate_internal(victim, d_t, c_t, repay_units)?;
+
+                        if repaid_units == 0 || seized_to_liq == 0 {
+                            out.events.push(Event::Info("liquidate: no-op".into()));
+                            return Ok(out);
+                        }
+
+                        // wallet deltas for the liquidator (actor)
+                        out.delta.0.insert(d_t, -(repaid_units as i128));
+                        out.delta.0.insert(c_t, seized_to_liq as i128);
+
+                        out.events.push(Event::Info(format!(
+                            "liquidate actor={} victim={} debt={} repay={} collateral={} seize={}",
+                            user,
+                            target_user,
+                            debt_token,
+                            repaid_units,
+                            collateral_token,
+                            seized_to_liq
+                        )));
+                        Ok(out)
+                    }
                 }
             }
         }
+    }
+
+    fn apply_historical(
+        &mut self,
+        ts: Timestamp,
+        _src: Option<String>,
+        payload: serde_json::Value,
+    ) -> Result<()> {
+        // Accrue first to keep indices consistent
+        for (_, r) in self.reserves.iter_mut() {
+            r.accrue_to(ts);
+        }
+
+        // Accept either a single object or an array of objects
+        let items: Vec<serde_json::Value> = match &payload {
+            serde_json::Value::Array(v) => v.clone(),
+            _ => vec![payload],
+        };
+
+        for item in items {
+            let evt: AaveHist = serde_json::from_value(item.clone()).map_err(|e| {
+                anyhow::anyhow!("apply_historical decode error: {e}; payload={item}")
+            })?;
+
+            match evt {
+                AaveHist::SetPrice { token, price_e18 } => {
+                    let t = TokenId(token);
+                    let r = self.res_mut(t)?;
+                    r.cfg.price_e18 = price_e18;
+                    self.last_events
+                        .push(format!("hist:set_price token={} p={}", token, price_e18));
+                }
+                AaveHist::SetVarRate {
+                    token,
+                    ray_per_tick,
+                } => {
+                    let t = TokenId(token);
+                    let r = self.res_mut(t)?;
+                    r.cfg.variable_rate_ray_per_tick = ray_per_tick;
+                    self.last_events.push(format!(
+                        "hist:set_var_rate token={} r={}",
+                        token, ray_per_tick
+                    ));
+                }
+                AaveHist::AddReserve {
+                    token,
+                    ltv_bps,
+                    liq_threshold_bps,
+                    price_e18,
+                    variable_rate_ray_per_tick,
+                    liq_fraction_bps,
+                    liq_close_factor_bps,
+                    liq_bonus_bps,
+                    protocol_fee_bps,
+                } => {
+                    let t = TokenId(token);
+                    let cfg = ReserveConfig {
+                        ltv_bps,
+                        liq_threshold_bps,
+                        price_e18,
+                        variable_rate_ray_per_tick,
+                        liq_fraction_bps,
+                        liq_close_factor_bps: if liq_close_factor_bps == 0 {
+                            5000
+                        } else {
+                            liq_close_factor_bps
+                        },
+                        liq_bonus_bps: if liq_bonus_bps == 0 {
+                            500
+                        } else {
+                            liq_bonus_bps
+                        },
+                        protocol_fee_bps,
+                    };
+                    self.reserves.insert(t, Reserve::new(cfg));
+                    self.last_events
+                        .push(format!("hist:add_reserve token={}", token));
+                }
+                AaveHist::SetLtv { token, ltv_bps } => {
+                    let t = TokenId(token);
+                    let r = self.res_mut(t)?;
+                    r.cfg.ltv_bps = ltv_bps;
+                    self.last_events
+                        .push(format!("hist:set_ltv token={} ltv={}", token, ltv_bps));
+                }
+                AaveHist::SetLiqThreshold {
+                    token,
+                    liq_threshold_bps,
+                } => {
+                    let t = TokenId(token);
+                    let r = self.res_mut(t)?;
+                    r.cfg.liq_threshold_bps = liq_threshold_bps;
+                    self.last_events.push(format!(
+                        "hist:set_liq_threshold token={} thr={}",
+                        token, liq_threshold_bps
+                    ));
+                }
+                AaveHist::SetLiqFraction {
+                    token,
+                    liq_fraction_bps,
+                } => {
+                    let t = TokenId(token);
+                    let r = self.res_mut(t)?;
+                    r.cfg.liq_fraction_bps = liq_fraction_bps;
+                    self.last_events.push(format!(
+                        "hist:set_liq_fraction token={} frac={}",
+                        token, liq_fraction_bps
+                    ));
+                }
+                AaveHist::SetCloseFactor {
+                    token,
+                    liq_close_factor_bps,
+                } => {
+                    let t = TokenId(token);
+                    let r = self.res_mut(t)?;
+                    r.cfg.liq_close_factor_bps = liq_close_factor_bps;
+                    self.last_events.push(format!(
+                        "hist:set_close_factor token={} cf={}",
+                        token, liq_close_factor_bps
+                    ));
+                }
+                AaveHist::SetLiqBonus {
+                    token,
+                    liq_bonus_bps,
+                } => {
+                    let t = TokenId(token);
+                    let r = self.res_mut(t)?;
+                    r.cfg.liq_bonus_bps = liq_bonus_bps;
+                    self.last_events.push(format!(
+                        "hist:set_liq_bonus token={} bonus={}",
+                        token, liq_bonus_bps
+                    ));
+                }
+                AaveHist::SetProtocolFee {
+                    token,
+                    protocol_fee_bps,
+                } => {
+                    let t = TokenId(token);
+                    let r = self.res_mut(t)?;
+                    r.cfg.protocol_fee_bps = protocol_fee_bps;
+                    self.last_events.push(format!(
+                        "hist:set_protocol_fee token={} fee={}",
+                        token, protocol_fee_bps
+                    ));
+                }
+                AaveHist::SetIndexRay {
+                    token,
+                    var_borrow_index_ray,
+                } => {
+                    let t = TokenId(token);
+                    let r = self.res_mut(t)?;
+                    r.variable_borrow_index_ray = var_borrow_index_ray;
+                    self.last_events.push(format!(
+                        "hist:set_index token={} idx={}",
+                        token, var_borrow_index_ray
+                    ));
+                }
+                AaveHist::SetPrices { items } => {
+                    for it in items {
+                        let t = TokenId(it.token);
+                        if let Some(r) = self.reserves.get_mut(&t) {
+                            r.cfg.price_e18 = it.price_e18;
+                            self.last_events.push(format!(
+                                "hist:set_price token={} p={}",
+                                it.token, it.price_e18
+                            ));
+                        }
+                    }
+                }
+                AaveHist::SetAutoLiquidate { enabled } => {
+                    self.auto_liquidate = enabled;
+                    self.last_events
+                        .push(format!("hist:set_auto_liquidate={}", enabled));
+                }
+            }
+        }
+        Ok(())
     }
 
     fn view_user(&self, user: UserId) -> serde_json::Value {
@@ -442,7 +962,23 @@ impl Protocol for AaveV3 {
                 }
             }
         }
-        serde_json::json!({ "deposits": dep, "debts": debt })
+        let dep_val = self.user_dep_val(user);
+        let debt_val = self.user_debt_val(user);
+        let hf_bps = self.health_factor_bps(user);
+        let ltv_bps = if dep_val == 0 {
+            0
+        } else {
+            (debt_val.saturating_mul(10_000) / dep_val) as u64
+        };
+
+        serde_json::json!({
+            "deposits": dep,
+            "debts": debt,
+            "dep_value_e18": dep_val.to_string(),
+            "debt_value_e18": debt_val.to_string(),
+            "ltv_bps": ltv_bps,
+            "hf_bps": hf_bps
+        })
     }
 
     fn view_market(&self) -> serde_json::Value {
@@ -456,10 +992,17 @@ impl Protocol for AaveV3 {
                     "price_e18": r.cfg.price_e18.to_string(),
                     "var_borrow_index_ray": r.variable_borrow_index_ray.to_string(),
                     "rate_ray_per_tick": r.cfg.variable_rate_ray_per_tick.to_string(),
-                    "liq_fraction_bps": r.cfg.liq_fraction_bps,
+                    "liq_fraction_bps": r.cfg.liq_fraction_bps, // legacy
+                    "liq_close_factor_bps": r.cfg.liq_close_factor_bps,
+                    "liq_bonus_bps": r.cfg.liq_bonus_bps,
+                    "protocol_fee_bps": r.cfg.protocol_fee_bps,
                 }),
             );
         }
-        serde_json::json!({ "reserves": out, "last_events": self.last_events })
+        let mut tre = IndexMap::<u32, String>::new();
+        for (t, u) in self.treasury.iter() {
+            tre.insert(t.0, u.to_string());
+        }
+        serde_json::json!({ "reserves": out, "treasury_collateral": tre, "last_events": self.last_events })
     }
 }

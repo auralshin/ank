@@ -1,13 +1,9 @@
-steps: 24
+steps: 3600
 start_ts: 1725000000
 user: 1
-log_level: INFO
-
-# optional:
-# risk_out_csv: "apps/cli/examples/risk_out.csv"
-
+log_level: "INFO"
+prices_json_eth: "apps/cli/examples/prices.json"
 leverage:
-  token: 1                 # we borrow ETH
-  initial_deposit_units: 10000  # stake this much ETH at t0
+  initial_deposit_eth_units: 1000
   target_ltv_bps: 7000
   band_bps: 250
