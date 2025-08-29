@@ -7,10 +7,12 @@ edition.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_yaml.workspace = true
+serde_json.workspace = true
 clap.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 indexmap.workspace = true
+csv.workspace = true
 ank-engine = { path = "../../core/engine" }
 ank-exec = { path = "../../core/exec" }
 ank-protocol = { path = "../../core/protocol" }
@@ -20,3 +22,6 @@ ank-protocol-aave-v3 = { path = "../../protocols/aave-v3" }
 ank-protocol-uniswap-v4 = { path = "../../protocols/uniswap-v4" }
 ank-strategy-sdk = { path = "../../strategy/sdk" }
 ank-replay = { path = "../../core/replay" }
+ank-risk = { path = "../../core/risk" }
+ank-oracle = { path = "../../core/oracle" }
+

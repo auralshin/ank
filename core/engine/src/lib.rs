@@ -45,7 +45,11 @@ impl Engine {
 
     pub fn tick<F>(&mut self, user: UserId, mut plan: F) -> Result<Vec<Vec<ExecOutcome>>>
     where
-        F: FnMut(EngineCtx) -> Vec<TxBundle>,
+        F: FnMut(
+            EngineCtx,
+            &indexmap::IndexMap<String, Box<dyn Protocol>>,
+            &indexmap::IndexMap<UserId, ank_accounting::Balances>,
+        ) -> Vec<TxBundle>,
     {
         for (_k, p) in self.protocols.iter_mut() {
             p.on_tick(self.ts)?;
@@ -54,7 +58,7 @@ impl Engine {
             ts: self.ts,
             step_idx: self.step_idx,
         };
-        let bundles = plan(ctx);
+        let bundles = plan(ctx, &self.protocols, &self.portfolios);
         self.metrics.steps += 1;
         self.metrics.bundles_submitted += bundles.len() as u64;
 

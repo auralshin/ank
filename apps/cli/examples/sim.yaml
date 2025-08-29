@@ -1,4 +1,12 @@
-steps: 20
+steps: 24
 start_ts: 1725000000
 user: 1
 log_level: INFO
+# events_csv: "apps/cli/examples/replay.csv"
+risk_out_csv: "apps/cli/examples/risk_out.csv"
+
+leverage:
+  token: 1
+  initial_deposit_units: 10000
+  target_ltv_bps: 7000   # 70%
+  band_bps: 250          # +/- 2.5%
