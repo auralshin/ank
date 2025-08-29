@@ -1,0 +1,4 @@
+sweep:
+  target_ltv_bps: [6000, 6500, 7000, 7500]
+  band_bps: [150, 250, 400]
+  initial_deposit_units: [5000, 10000]

@@ -7,10 +7,11 @@ pub struct RiskAccumulator {
     pub max_hf_bps: u64,
     pub max_drawdown_e18: u128,
 
-    // for volatility on net_value_e18 (as f64; derived analytics can use float)
+    // vol on net_value_e18 using Welford
     mean: f64,
     m2: f64,
     running_peak_e18: u128,
+    last_drawdown_e18: u128,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -28,13 +29,13 @@ pub struct RiskSnapshot {
     pub wallet_value_e18: u128,
     pub deposit_value_e18: u128,
     pub debt_value_e18: u128,
-    pub net_value_e18: u128, // wallet + deposits - debt
-    pub ltv_bps: u64,        // 0..10000
-    pub hf_bps: u64,         // Health Factor scaled by 1e4 (HF * 1e4)
+    pub net_value_e18: u128,
+    pub ltv_bps: u64,
+    pub hf_bps: u64,
 }
 
 impl RiskAccumulator {
-    pub fn update(&mut self, net_value_e18: u128, hf_bps: u64) {
+    pub fn update(&mut self, net_value_e18: u128, hf_bps: u64) -> u128 {
         self.n += 1;
         self.min_hf_bps = if self.n == 1 {
             hf_bps
@@ -55,15 +56,17 @@ impl RiskAccumulator {
         if dd > self.max_drawdown_e18 {
             self.max_drawdown_e18 = dd;
         }
+        self.last_drawdown_e18 = dd;
 
-        // Welford for volatility on e18 values
+        // Welford
         let x = net_value_e18 as f64;
         let delta = x - self.mean;
         self.mean += delta / (self.n as f64);
         let delta2 = x - self.mean;
         self.m2 += delta * delta2;
-    }
 
+        dd
+    }
     pub fn finalize(&self) -> RiskSummary {
         let var = if self.n > 1 {
             self.m2 / ((self.n - 1) as f64)
@@ -80,9 +83,6 @@ impl RiskAccumulator {
     }
 }
 
-/// Parse Aave views and compute value metrics (single-asset friendly).
-/// `aave_user`: { deposits: {tokenId: "units"}, debts: {tokenId: "units"} }
-/// `aave_mkt`:  { reserves: {tokenId: { ltv_bps, liq_threshold_bps, price_e18 }}}
 pub fn compute_aave_values_from_views(
     aave_user: &serde_json::Value,
     aave_mkt: &serde_json::Value,
@@ -100,7 +100,6 @@ pub fn compute_aave_values_from_views(
         .and_then(|v| v.as_object())
         .cloned()
         .unwrap_or_default();
-
     let parse_units = |s: &serde_json::Value| -> u128 {
         match s {
             serde_json::Value::String(t) => t.parse::<u128>().unwrap_or(0),
@@ -134,9 +133,8 @@ pub fn compute_aave_values_from_views(
         ((debt_val as u128) * 10_000 / dep_val) as u64
     };
 
-    // HF ~= (Collateral * LT) / Debt
+    // HF ≈ (Collateral * LT) / Debt
     let mut liq_threshold_bps: u128 = 0;
-    // take minimum LT across reserves present (single-asset → just that one)
     for (_k, r) in reserves.iter() {
         if let Some(lt) = r.get("liq_threshold_bps").and_then(|x| x.as_u64()) {
             let lt = lt as u128;
@@ -155,7 +153,6 @@ pub fn compute_aave_values_from_views(
     (dep_val, debt_val, ltv_bps, hf_bps)
 }
 
-// WAD helpers (duplicate tiny helpers to avoid a hard dep on ank-math)
 const WAD: u128 = 1_000_000_000_000_000_000u128;
 fn wad_mul(a: u128, b: u128) -> u128 {
     a.saturating_mul(b) / WAD

@@ -8,10 +8,11 @@ use ank_protocol::{Action, Event, ExecOutcome, Protocol}; // WAD not needed
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct ReserveConfig {
-    pub ltv_bps: u16,                     // 7500 = 75% LTV
-    pub liq_threshold_bps: u16,           // 8000 = 80% LT (not enforced yet)
-    pub price_e18: u128,                  // token price in 1e18 (e.g., 2000 * 1e18)
-    pub variable_rate_ray_per_tick: u128, // per-tick variable borrow rate in 1e27
+    pub ltv_bps: u16,
+    pub liq_threshold_bps: u16,
+    pub price_e18: u128,
+    pub variable_rate_ray_per_tick: u128,
+    pub liq_fraction_bps: u16, // NEW: fraction of debt liquidated when HF<1.0 (e.g., 5000=50%)
 }
 
 #[derive(Clone, Debug)]
@@ -58,6 +59,7 @@ struct UserPos {
 pub struct AaveV3 {
     reserves: IndexMap<TokenId, Reserve>,
     users: IndexMap<UserId, UserPos>,
+    last_events: Vec<String>,
 }
 
 impl AaveV3 {
@@ -139,6 +141,55 @@ impl Protocol for AaveV3 {
     fn on_tick(&mut self, ts: Timestamp) -> Result<()> {
         for (_t, r) in self.reserves.iter_mut() {
             r.accrue_to(ts);
+        }
+        self.last_events.clear();
+
+        // simple single-asset model: check each (user, token) pair
+        for (u, p) in self.users.iter_mut() {
+            for (t, dep_units) in p.deposits.clone() {
+                let r = match self.reserves.get(&t) {
+                    Some(x) => x,
+                    None => continue,
+                };
+                let price = r.cfg.price_e18;
+                let lt_bps = r.cfg.liq_threshold_bps as u128;
+
+                let scaled = p.scaled_debts.get(&t).copied().unwrap_or(0);
+                if scaled == 0 {
+                    continue;
+                }
+                let debt_units = ank_math::ray_mul(scaled, r.variable_borrow_index_ray);
+
+                let dep_val = ank_math::wad_mul(dep_units, price);
+                let debt_val = ank_math::wad_mul(debt_units, price);
+                if debt_val == 0 {
+                    continue;
+                }
+                let hf_num = dep_val.saturating_mul(lt_bps) / 10_000u128;
+                let hf_lt_one = hf_num < debt_val;
+
+                if hf_lt_one {
+                    // repay fraction of debt (min with deposits)
+                    let frac = r.cfg.liq_fraction_bps as u128;
+                    let repay_units =
+                        core::cmp::min(debt_units.saturating_mul(frac) / 10_000u128, dep_units);
+                    if repay_units > 0 {
+                        // reduce scaled debt by repay_units / idx
+                        let idx = r.variable_borrow_index_ray;
+                        let repay_scaled = ank_math::ray_div(repay_units, idx);
+                        let cur_scaled = p.scaled_debts.get(&t).copied().unwrap_or(0);
+                        p.scaled_debts
+                            .insert(t, cur_scaled.saturating_sub(repay_scaled));
+                        // seize deposits
+                        let cur_dep = p.deposits.get(&t).copied().unwrap_or(0);
+                        p.deposits.insert(t, cur_dep.saturating_sub(repay_units));
+                        self.last_events.push(format!(
+                            "liquidation u={} token={} repay_units={}",
+                            u, t.0, repay_units
+                        ));
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -297,9 +348,10 @@ impl Protocol for AaveV3 {
                     "price_e18": r.cfg.price_e18.to_string(),
                     "var_borrow_index_ray": r.variable_borrow_index_ray.to_string(),
                     "rate_ray_per_tick": r.cfg.variable_rate_ray_per_tick.to_string(),
+                    "liq_fraction_bps": r.cfg.liq_fraction_bps,
                 }),
             );
         }
-        serde_json::json!({ "reserves": out })
+        serde_json::json!({ "reserves": out, "last_events": self.last_events })
     }
 }
