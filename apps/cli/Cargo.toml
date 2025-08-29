@@ -1,0 +1,22 @@
+[package]
+name = "ank-cli"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_yaml.workspace = true
+clap.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+indexmap.workspace = true
+ank-engine = { path = "../../core/engine" }
+ank-exec = { path = "../../core/exec" }
+ank-protocol = { path = "../../core/protocol" }
+ank-accounting = { path = "../../core/accounting" }
+ank-strategy-examples = { path = "../../strategy/examples" }
+ank-protocol-aave-v3 = { path = "../../protocols/aave-v3" }
+ank-protocol-uniswap-v4 = { path = "../../protocols/uniswap-v4" }
+ank-strategy-sdk = { path = "../../strategy/sdk" }
+ank-replay = { path = "../../core/replay" }
