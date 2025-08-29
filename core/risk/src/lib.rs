@@ -11,7 +11,7 @@ pub struct RiskAccumulator {
     mean: f64,
     m2: f64,
     running_peak_e18: u128,
-    last_drawdown_e18: u128,
+    pub last_drawdown_e18: u128,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

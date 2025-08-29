@@ -76,6 +76,9 @@ impl AaveV3 {
             .get_mut(&t)
             .ok_or_else(|| anyhow::anyhow!("unknown reserve {:?}", t.0))
     }
+    pub fn add_token(&mut self, token: TokenId, cfg: ReserveConfig) {
+        self.reserves.insert(token, Reserve::new(cfg));
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -95,6 +98,18 @@ enum AaveMsg {
     },
     #[serde(rename = "repay")]
     Repay {
+        token: u32,
+        #[serde(deserialize_with = "de_u128_any")]
+        amount: u128,
+    },
+    #[serde(rename = "set_price")]
+    SetPrice {
+        token: u32,
+        #[serde(deserialize_with = "de_u128_any")]
+        price_e18: u128,
+    },
+    #[serde(rename = "withdraw")]
+    Withdraw {
         token: u32,
         #[serde(deserialize_with = "de_u128_any")]
         amount: u128,
@@ -209,6 +224,20 @@ impl Protocol for AaveV3 {
             Action::Custom(v) => {
                 let msg: AaveMsg = serde_json::from_value(v)?;
                 match msg {
+                    AaveMsg::SetPrice { token, price_e18 } => {
+                        let t = TokenId(token);
+                        let r = self
+                            .reserves
+                            .get_mut(&t)
+                            .ok_or_else(|| anyhow::anyhow!("unknown token"))?;
+                        r.cfg.price_e18 = price_e18;
+                        out.events.push(Event::Info(format!(
+                            "set_price token={} price_e18={}",
+                            token, price_e18
+                        )));
+                        Ok(out)
+                    }
+
                     AaveMsg::Deposit { token, amount } => {
                         let t = TokenId(token);
                         // mutate user pos only (no other borrows active)
@@ -227,54 +256,60 @@ impl Protocol for AaveV3 {
                     }
 
                     AaveMsg::Borrow { token, amount } => {
-                        let t = TokenId(token);
+                        let t_b = TokenId(token);
+                        let r_b = self
+                            .reserves
+                            .get(&t_b)
+                            .ok_or_else(|| anyhow::anyhow!("unknown token"))?;
 
-                        // --- 1) snapshot reserve under a short mutable borrow
-                        let (idx, price_e18, ltv_bps) = {
-                            let r = self.res_mut(t)?;
-                            r.accrue_to(ts);
-                            (r.variable_borrow_index_ray, r.cfg.price_e18, r.cfg.ltv_bps)
-                        }; // r dropped here
+                        let mut coll_adj: u128 = 0;
+                        let mut debt_val: u128 = 0;
 
-                        // --- 2) read current user state immutably (no mutable borrows active)
-                        let (dep_units, cur_scaled) = {
-                            if let Some(p) = self.users.get(&user) {
-                                (
-                                    p.deposits.get(&t).copied().unwrap_or(0),
-                                    p.scaled_debts.get(&t).copied().unwrap_or(0),
-                                )
-                            } else {
-                                (0, 0)
+                        if let Some(pos) = self.users.get(&user) {
+                            // deposits
+                            for (t, units) in pos.deposits.iter() {
+                                if let Some(r) = self.reserves.get(t) {
+                                    let val = ank_math::wad_mul(*units, r.cfg.price_e18);
+                                    let adj =
+                                        (val.saturating_mul(r.cfg.ltv_bps as u128)) / 10_000u128;
+                                    coll_adj = coll_adj.saturating_add(adj);
+                                }
                             }
-                        };
-
-                        // compute values using the snapshot
-                        let dep_val = wad_mul(dep_units, price_e18);
-                        let debt_units_now = ray_mul(cur_scaled, idx);
-                        let new_debt_units = debt_units_now.saturating_add(amount);
-                        let new_debt_val = wad_mul(new_debt_units, price_e18);
-                        let max_borrow_val = (dep_val as u128) * (ltv_bps as u128) / 10_000u128;
-
-                        if new_debt_val > max_borrow_val {
-                            bail!(
-                                "borrow exceeds LTV: req_val={} max_val={}",
-                                new_debt_val,
-                                max_borrow_val
+                            // debts
+                            for (t, scaled) in pos.scaled_debts.iter() {
+                                if let Some(r) = self.reserves.get(t) {
+                                    let units =
+                                        ank_math::ray_mul(*scaled, r.variable_borrow_index_ray);
+                                    let val = ank_math::wad_mul(units, r.cfg.price_e18);
+                                    debt_val = debt_val.saturating_add(val);
+                                }
+                            }
+                        }
+                        let new_borrow_val = ank_math::wad_mul(amount, r_b.cfg.price_e18);
+                        if debt_val.saturating_add(new_borrow_val) > coll_adj {
+                            anyhow::bail!(
+                                "exceeds LTV: debt={} + new={} > coll_adj={}",
+                                debt_val,
+                                new_borrow_val,
+                                coll_adj
                             );
                         }
 
-                        // --- 3) now mutate user pos
-                        let add_scaled = ray_div(amount, idx);
-                        {
-                            let p = self.pos_mut(user);
-                            *p.scaled_debts.entry(t).or_default() =
-                                cur_scaled.saturating_add(add_scaled);
-                        }
-
-                        // give tokens to user
-                        out.delta.0.insert(t, amount as i128);
-                        out.events
-                            .push(Event::Info(format!("borrow {:?} {}", t.0, amount)));
+                        // proceed with borrow (existing path): add scaled debt units for t_b and credit wallet
+                        let p = self.users.entry(user).or_default();
+                        let idx = self.reserves.get(&t_b).unwrap().variable_borrow_index_ray;
+                        let add_scaled = ank_math::ray_div(amount, idx);
+                        *p.scaled_debts.entry(t_b).or_default() = p
+                            .scaled_debts
+                            .get(&t_b)
+                            .copied()
+                            .unwrap_or(0)
+                            .saturating_add(add_scaled);
+                        out.delta.0.insert(t_b, amount as i128);
+                        out.events.push(Event::Info(format!(
+                            "borrow token={} amount={}",
+                            token, amount
+                        )));
                         Ok(out)
                     }
 
@@ -313,6 +348,79 @@ impl Protocol for AaveV3 {
                         out.delta.0.insert(t, -(pay_units as i128));
                         out.events
                             .push(Event::Info(format!("repay {:?} {}", t.0, pay_units)));
+                        Ok(out)
+                    }
+                    AaveMsg::Withdraw { token, amount } => {
+                        use ank_math::WAD;
+
+                        let t = TokenId(token);
+                        let r = self
+                            .reserves
+                            .get(&t)
+                            .ok_or_else(|| anyhow::anyhow!("unknown token"))?;
+
+                        // 1) Check user has enough deposited units of this token
+                        let p = self
+                            .users
+                            .get(&user)
+                            .ok_or_else(|| anyhow::anyhow!("no position"))?;
+                        let cur_dep_units = p.deposits.get(&t).copied().unwrap_or(0);
+                        if amount == 0 || amount > cur_dep_units {
+                            anyhow::bail!("withdraw exceeds deposited units");
+                        }
+
+                        // 2) Compute current debt value and current adjusted collateral value (using liq_threshold)
+                        let mut debt_val: u128 = 0;
+                        let mut coll_adj: u128 = 0;
+
+                        // deposits → adjusted by liq_threshold_bps
+                        for (tk, units) in p.deposits.iter() {
+                            if let Some(rr) = self.reserves.get(tk) {
+                                let val = ank_math::wad_mul(*units, rr.cfg.price_e18);
+                                let adj = val.saturating_mul(rr.cfg.liq_threshold_bps as u128)
+                                    / 10_000u128;
+                                coll_adj = coll_adj.saturating_add(adj);
+                            }
+                        }
+                        // debts → full value
+                        for (tk, scaled) in p.scaled_debts.iter() {
+                            if let Some(rr) = self.reserves.get(tk) {
+                                let units =
+                                    ank_math::ray_mul(*scaled, rr.variable_borrow_index_ray);
+                                let val = ank_math::wad_mul(units, rr.cfg.price_e18);
+                                debt_val = debt_val.saturating_add(val);
+                            }
+                        }
+
+                        // 3) Max value we can remove from adjusted collateral without HF<1:
+                        //    We need (coll_adj' >= debt_val) ⇒ coll_adj - removed_adj >= debt_val
+                        //    removed_adj_max = coll_adj - debt_val  (floored at 0)
+                        let removed_adj_max = coll_adj.saturating_sub(debt_val);
+
+                        // 4) Requested withdrawal "amount" has value V = amount * price.
+                        //    Its adjusted value impact = V * lt / 10_000.
+                        let req_val = ank_math::wad_mul(amount, r.cfg.price_e18);
+                        let req_val_adj =
+                            req_val.saturating_mul(r.cfg.liq_threshold_bps as u128) / 10_000u128;
+
+                        if req_val_adj > removed_adj_max {
+                            anyhow::bail!(
+                                "withdraw would violate HF: requested_adj={} > allowed_adj={}",
+                                req_val_adj,
+                                removed_adj_max
+                            );
+                        }
+
+                        // 5) Apply: reduce user deposits, credit wallet
+                        let p_mut = self.users.get_mut(&user).unwrap();
+                        let cur = p_mut.deposits.get(&t).copied().unwrap_or(0);
+                        p_mut.deposits.insert(t, cur.saturating_sub(amount));
+                        out.delta.0.insert(t, amount as i128);
+
+                        out.events.push(Event::Info(format!(
+                            "withdraw token={} amount={}",
+                            token, amount
+                        )));
                         Ok(out)
                     }
                 }

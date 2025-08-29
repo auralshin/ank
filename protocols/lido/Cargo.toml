@@ -1,0 +1,13 @@
+[package]
+name = "ank-protocol-lido"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+indexmap.workspace = true
+ank-protocol = { path = "../../core/protocol" }
+ank-accounting = { path = "../../core/accounting" }
+ank-math = { path = "../../core/math" }

@@ -1,286 +1,286 @@
-# ANK — Deterministic DeFi Simulation Engine (M0–M4)
+# ANK — Backtesting Engine (Aave + Lido + Pendle)
 
-This repository is a clean-room scaffold for a modular, deterministic DeFi simulation/backtesting engine. It focuses on correctness, composability, and determinism, with protocol plugins, a simple strategy SDK, CSV replay, a risk layer, and a CLI to orchestrate runs.
+A modular, deterministic **on-chain simulator** for building and backtesting execution **strategies** across protocols.
+Core ideas:
 
----
-
-## Project Status (Milestones)
-
-- **M0** ✅  Vertical slice: engine, exec, accounting, CLI, example sim.
-- **M1** ✅  Aave V3 (minimal): deposits, borrows, repays, per-tick interest, LTV gate using prices, JSON-safe u128 printing.
-- **M2** ✅  Uniswap “V4” (minimal): one pool, LP shares, swaps, fee bps, views.
-- **M3** ✅  Replay: routed CSV loader → apply_historical on protocols.
-- **M4** ✅  Risk layer & Aave leverage backtesting:
-  - Per-tick risk computation + CSV export (wallet_value_e18, deposit_value_e18, debt_value_e18, net_value_e18, ltv_bps, hf_bps, deposits_units, debt_units, drawdown_e18).
-  - End-of-run summary (min/max HF, max drawdown, volatility).
-  - Wallet-aware leverage controller (target-LTV band; borrow/repay sizing).
-  - Oracle CSV for time-varying prices (fallback to protocol static price).
-  - Simple liquidation simulation in Aave when HF < 1.0 (configurable fraction).
-  - Tests: LTV gate, accrual monotonicity, risk math.
-  - Optimizer binary (grid sweeps) with scored results CSV.
-
-**Next milestones**
-
-- **M5** ⏭  Bindings & Web dashboard (TS bindings + minimal UI).
-- **M6** ⏭  Protocol pack & quality (Balancer/Pendle/Morpho, fuzz tests, CI).
+* A small **Engine** that advances time (ticks), routes **TxBundles** to protocols, and tracks wallet balances.
+* Pluggable **Protocols** (Aave V3, Lido wstETH, Uniswap V4, Pendle) implementing a common trait.
+* A **Strategy** is just code that, each tick, inspects `view_market`/`view_user` + wallet and emits actions.
+* A focused **Risk Layer** (CSV logs + summary metrics) and **Optimization** scaffolding.
 
 ---
 
-## Repository Layout (Rust Workspace)
+## Features (current)
 
-```bash
-core/
-  accounting/   Balances, BalancesDelta, TokenId, Timestamp
-  protocol/     Protocol trait (Action/Event/ExecOutcome, views, on_tick, apply_historical)
-  exec/         Tx/TxBundle and execute_bundle(router)
-  oracle/       SimpleOracle + CSV loader (time-varying prices for valuation)
-  risk/         RiskSnapshot helpers, RiskAccumulator (min/max HF, DD, vol)
-  replay/       ChainEvent + routed CSV loader + apply_to_registry
-  math/         Fixed-point helpers (WAD=1e18, RAY=1e27; mul/div)
-  engine/       Engine orchestrator: protocols registry, portfolio ledger, metrics
+* **Protocols**
+
+  * **Aave V3** (multi-asset): deposit/borrow/repay, **withdraw** (HF-safe), dynamic `set_price`, per-tick variable debt accrual, liquidation (fractional).
+  * **Lido (wstETH)**: stake/unstake with **exchange\_rate\_ray** growth per tick; used as Aave collateral; price auto-synced.
+  * **Uniswap V4 (toy)**: fixed-fee pool for simple flows / price impact tests.
+  * **Pendle (full)**: SY wrapper, PT/YT mint/claim/redeem, PT↔SY AMM with LP shares & fees, admin rate/maturity.
+* **Strategy layer**
+
+  * Example: **cross-protocol leverage** loop (borrow ETH → stake in Lido → wstETH → deposit to Aave; deleverage with **withdraw→unstake→repay**).
+  * Inline planner closure; easy to refactor into a `Strategy` trait for a strategy library.
+* **Risk & analytics (M4)**
+
+  * Per-tick CSV (`risk_out.csv`): wallet/deposits/debt/net, **LTV**, **HF**, **drawdown**, units (for plotting).
+  * **RiskAccumulator**: min/max HF, max drawdown, simple volatility; writes a summary row at end.
+  * **Oracle CSV**: optional price paths (overrides protocol static prices), enabling shocks/stress runs.
+* **Replay**
+
+  * Apply `events_csv` to mutate protocol state before sim starts (e.g., index bumps, admin changes).
+* **Optimization (scaffold)**
+
+  * `optimize` binary runs simple parameter sweeps (e.g., `target_ltv_bps`, `band_bps`, `initial_deposit_units`) and scores runs.
+
+---
+
+## Repo layout
+
+```
+core/                 # accounting, engine, exec, math, protocol trait, risk, oracle, replay
 protocols/
-  aave-v3/      Minimal Aave: deposits/borrows/repays, variable index accrual,
-                LTV check via price_e18, liquidation when HF<1.0, JSON-safe views
-  uniswap-v4/   Minimal AMM: single pool, add/remove liquidity, swap exact in, fee bps
+  aave-v3/            # Aave V3 simulation (multi-asset + withdraw + set_price + liquidation)
+  lido/               # Lido wstETH (stake/unstake, reward rate via exchange_rate_ray)
+  uniswap-v4/         # toy pool for swaps
+  pendle/             # full PT/YT + SY + AMM
 strategy/
-  sdk/          Strategy trait + StrategyCtx (tick-based planner interface)
-  examples/     AaveLoopOnce, UniOnce (demo strategies)
+  sdk/                # (WIP) Strategy SDK crate
+  examples/           # (WIP) strategy examples
 apps/
-  cli/          Binaries:
-                  • ank-cli   – run sims (config-driven)
-                  • optimize  – grid search sweeps for leverage params
-  cli/examples/ sim.yaml, replay.csv, sweep.yaml, objectives.yaml (samples)
+  cli/                # binaries: ank-cli (sim runner), optimize (sweeps)
+    examples/
+      sim.yaml        # sample run config
+      prices.csv      # optional oracle path (ETH, wstETH, etc.)
+      sweep.yaml      # grid of params
+      objectives.yaml # weights for optimizer score
 ```
 
 ---
 
 ## Build
 
-Requirements: Rust (stable), cargo.
-
 ```bash
+rustup default stable
 cargo build
 ```
 
----
-
-## Run (CLI)
-
-There are two binaries now; specify which one to run.
-
-**1) Simulation runner**
-
-```bash
-cargo run -p ank-cli --bin ank-cli -- --config sim.yaml
-```
-
-**2) Optimizer (grid sweep)**
-
-```bash
-cargo run -p ank-cli --bin optimize
-```
-
-To make `ank-cli` the default binary, add this to `apps/cli/Cargo.toml`:
-
-```toml
-[package]
-default-run = "ank-cli"
-```
+> If `cargo run` complains about multiple binaries: always pass `--bin`:
+>
+> * `cargo run -p ank-cli --bin ank-cli -- --config apps/cli/examples/sim.yaml`
+> * `cargo run -p ank-cli --bin optimize -- --sweep apps/cli/examples/sweep.yaml --objectives apps/cli/examples/objectives.yaml`
 
 ---
 
-## Configuration (`apps/cli/examples/sim.yaml`)
+## Quickstart: Lido ↔ Aave cross-protocol leverage
 
-Example:
+1. **Tokens** (by convention):
+
+   * `1 = ETH`, `2 = USDC` (toy), `3 = wstETH`, Pendle uses `4=SY, 5=PT, 6=YT, 7=LP`.
+
+2. **Example config** (`apps/cli/examples/sim.yaml`)
 
 ```yaml
 steps: 24
-start_ts: 1725000000      # numeric; quote if you use underscores
+start_ts: 1725000000   # unix seconds (no underscores)
 user: 1
 log_level: INFO
-
-# Optional: apply historical events before ticks
-# events_csv: "apps/cli/examples/replay.csv"
-
-# Risk CSV output (per tick + summary rows)
 risk_out_csv: "apps/cli/examples/risk_out.csv"
 
-# Optional: time-varying prices; overrides protocol static price for valuation
-# Format: ts,key,price_e18
-# prices_csv: "apps/cli/examples/prices.csv"
-
-# Aave leverage controller (single-asset loop)
 leverage:
-  token: 1
+  token: 1                   # borrow ETH
   initial_deposit_units: 10000
-  target_ltv_bps: 7000      # target 70%
-  band_bps: 250             # ±2.5% around target
+  target_ltv_bps: 7000       # 70%
+  band_bps: 250              # ±2.5%
+# prices_csv: "apps/cli/examples/prices.csv"   # optional: price path
 ```
 
-What you’ll see in logs and CSV:
-
-- Engine ticks from start_ts upward (one unit per step).
-- Controller deposits at step 0, then borrows/repays to stay in the LTV band.
-- Aave accrual increases debt via index each tick.
-- If price shocks reduce HF below 1.0, liquidation triggers (configurable fraction).
-
----
-
-## Replay CSV (optional; M3)
-
-`apps/cli/examples/replay.csv`
-
-```csv
-ts,target,market_hint,payload_json
-1725000000,uniswap-v4,,{"kind":"add_liquidity","token0":1,"token1":2,"amount0":"1000","amount1":"1000"}
-1725000001,uniswap-v4,,{"kind":"swap_exact_in","token_in":1,"amount_in":"250","min_out":"1"}
-1725000002,aave-v3,,{"kind":"deposit","token":1,"amount":"500"}
-```
-
----
-
-## Oracle CSV (time-varying prices; M4)
-
-`apps/cli/examples/prices.csv`
-
-```csv
-ts,key,price_e18
-1725000000,1,2_000_000_000_000_000_000_000
-1725000005,1,1_600_000_000_000_000_000_000
-1725000010,1,1_200_000_000_000_000_000_000
-```
-
-- `key` is the token id as a string (e.g., "1").
-- The engine values wallet/deposits/debt using the latest price at or before ts.
-- If absent, falls back to Aave reserve price_e18.
-
----
-
-## Risk Output (per tick + summary)
-
-Per-tick CSV columns (in `risk_out_csv`):
-
-```
-ts,
-wallet_value_e18, deposit_value_e18, debt_value_e18, net_value_e18,
-ltv_bps, hf_bps,
-deposits_units, debt_units, drawdown_e18
-```
-
-Summary rows appended at the end:
-
-```
-"SUMMARY", …, min_hf_bps, …, max_drawdown_e18
-```
-
-Logs also print: ticks, min/max HF, max drawdown, vol_e18.
-
-**Definitions:**
-
-- `net_value_e18` = wallet_value_e18 + deposit_value_e18 − debt_value_e18
-- `ltv_bps`      = debt_value / deposit_value * 10_000 (bps; 0 when deposit_value=0)
-- `hf_bps`       ≈ (deposit_value *liq_threshold_bps / 10_000) / debt_value* 10_000
-- `drawdown_e18` = running_peak(net) − net
-
----
-
-## Aave Liquidation Model (M4)
-
-- **Trigger:** on each tick, after accrual, if HF < 1.0 for a user/token pair.
-- **Action:** repay a fraction of the outstanding debt units using deposits (fraction set by ReserveConfig.liq_fraction_bps, e.g., 5000 = 50%).
-- **Effects:** scaled debt reduced by repay_units/index; deposits reduced by repay_units.
-- **Visibility:** protocol view_market() includes `"last_events": ["liquidation u=… token=… repay_units=…"]`.
-- **Caveats:** simplified (no bonuses/fees; single-asset collateral), deterministic per tick.
-
----
-
-## Optimizer (grid sweeps; M4)
-
-**Inputs:**
-
-- `apps/cli/examples/sweep.yaml`
-
-    ```yaml
-    sweep:
-      target_ltv_bps: [6000, 6500, 7000, 7500]
-      band_bps: [150, 250, 400]
-      initial_deposit_units: [5000, 10000]
-    ```
-
-- `apps/cli/examples/objectives.yaml`
-
-    ```yaml
-    lambda:
-      risk: 1000000   # penalty on HF shortfall squared
-      dd:   1         # penalty per e18 drawdown
-      vol:  1         # penalty per e18 volatility
-    ```
-
-**Run:**
+3. **Run**
 
 ```bash
-cargo run -p ank-cli --bin optimize
+cargo run -p ank-cli --bin ank-cli -- --config apps/cli/examples/sim.yaml
 ```
 
-**Output:**
+You should see:
 
-- `apps/cli/examples/opt_results.csv` with columns:
+* Step 0: `stake` ETH → receive wstETH; **deposit** wstETH to Aave.
+* Each tick: **sync** Aave wstETH price from Lido ER × ETH; controller:
 
-    ```
-    target_ltv_bps,band_bps,deposit,terminal_net_e18,min_hf_bps,max_dd_e18,vol_e18,score
-    ```
-
-- Score combines terminal net with penalties:
-
-    ```
-    score = terminal_net
-            − λ_risk * max(0, 10_000 − min_hf_bps)^2
-            − λ_dd   * max_dd_e18
-            − λ_vol  * vol_e18
-    ```
+  * below band → **borrow ETH → stake → (deposit next tick)**
+  * above band → **repay**, and if wallet ETH is short → **withdraw wstETH → unstake → repay** (mandatory unwind).
 
 ---
 
-## Developer Notes
+## Risk output (CSV)
 
-**Breaking changes introduced in M4:**
+**Per-tick columns**
 
-- Engine planner signature:
-  - was: `FnMut(EngineCtx) -> Vec<TxBundle>`
-  - now: `FnMut(EngineCtx, &Protocols, &Portfolios) -> Vec<TxBundle>`
-  so strategies can be wallet-aware (repay cap) and view protocol state.
-- Two CLI binaries exist: ank-cli (runner) and optimize (sweeps).
+```
+ts, wallet_value_e18, deposit_value_e18, debt_value_e18,
+net_value_e18, ltv_bps, hf_bps, deposits_units, debt_units, drawdown_e18
+```
 
-**u128 & JSON:**
+**Summary rows**
 
-- `serde_json` can’t encode u128 natively. Actions accept strings for u128 fields, and views emit numeric strings. Keep using stringified quantities in JSON.
+* two rows: a header `SUMMARY,...` and the data row with:
 
-**Determinism:**
+  * `minHF_bps, maxHF_bps, max_drawdown_e18, vol_e18, ticks`
 
-- The engine advances via discrete ticks (u64). All time-based logic keys off ticks.
-- Oracle values are looked up as “latest at or before ts”, making replays repeatable.
-
-**Testing:**
-
-- Unit tests cover: Aave LTV gate, accrual monotonicity, drawdown/volatility math.
-  Run:
-
-    ```bash
-    cargo test
-    ```
+These are suitable for plotting LTV/HF/Net vs time and evaluating stress runs.
 
 ---
 
-## License
+## Oracle price paths (optional)
 
-MIT
+`apps/cli/examples/prices.csv` (header + rows; simplest shape):
+
+```
+ts,token,price_e18
+1725000000,1,2000_000000000000000000
+1725000000,3,2000_000000000000000000    # if you want to override; else wstETH price is synced from Lido ER
+1725000100,1,1600_000000000000000000    # crash ETH at t+100
+...
+```
+
+* Engine uses these **if present**; otherwise, it falls back to protocol prices.
+* Lido → Aave wstETH price is **still set** each tick via `set_price` from Lido ER × ETH.
 
 ---
 
-Let me know if you want this written back to your `README.md` file.---
+## Optimizer (sweeps)
 
-## License
+Example `sweep.yaml`:
 
-MIT
+```yaml
+base_config: "apps/cli/examples/sim.yaml"
+params:
+  target_ltv_bps: [6000, 6500, 7000, 7500]
+  band_bps: [50, 100, 250]
+  initial_deposit_units: [5000, 10000, 20000]
+top_k: 10
+out_csv: "apps/cli/examples/opt_results.csv"
+```
+
+Example `objectives.yaml`:
+
+```yaml
+weights:
+  terminal_net_e18:  1.0
+  min_hf_bps:        0.2
+  max_drawdown_e18: -0.5
+  vol_e18:          -0.2
+```
+
+Run:
+
+```bash
+cargo run -p ank-cli --bin optimize -- --sweep apps/cli/examples/sweep.yaml --objectives apps/cli/examples/objectives.yaml
+```
+
+Produces `opt_results.csv` with candidate params and scores; prints **Top-K** to stdout.
+
+---
+
+## Pendle (PT/YT + SY + AMM)
+
+Add to registry (example mapping shown above):
+
+```rust
+let pendle = ank_protocol_pendle::Pendle::new(ank_protocol_pendle::PendleConfig {
+  token_underlying: TokenId(1),  // ETH
+  token_sy:  TokenId(4),
+  token_pt:  TokenId(5),
+  token_yt:  TokenId(6),
+  token_lp:  TokenId(7),
+  yield_rate_ray_per_tick: 1_000_000_000_000_000_000_000u128,
+  maturity_ts: cfg.start_ts + 10_000,
+  amm_fee_bps: 30,
+});
+protocols.insert("pendle".into(), Box::new(pendle));
+```
+
+Common actions (from a planner):
+
+* `{"kind":"wrap_sy","amount_underlying":"1000"}`
+* `{"kind":"mint","amount_underlying":"1000"}` or `{"kind":"mint_from_sy","sy_shares":"1000"}`
+* `{"kind":"claim"}`, `{"kind":"redeem_pt","shares":"..."} (post-maturity)`, `{"kind":"redeem_yt","shares":"..."}`
+* AMM: `lp_add`, `lp_remove`, `swap_exact_pt_for_sy`, `swap_exact_sy_for_pt` (with `min_out`)
+
+This lets you explore PT discount curves vs SY (rate views) and compose with Aave/Lido.
+
+---
+
+## Strategy development
+
+Right now strategies are closures:
+
+```rust
+let mut planner = move |ctx: EngineCtx,
+                        prots: &IndexMap<String, Box<dyn Protocol>>,
+                        portfolios: &IndexMap<UserId, Balances>| -> Vec<TxBundle> {
+  // Look at prots["aave-v3"].view_market(), ... and emit vec![TxBundle { txs }]
+};
+```
+
+To scale, introduce:
+
+```rust
+pub trait Strategy {
+  fn on_step(
+    &mut self,
+    ctx: EngineCtx,
+    prots: &IndexMap<String, Box<dyn Protocol>>,
+    portfolios: &IndexMap<UserId, Balances>
+  ) -> Vec<TxBundle>;
+}
+```
+
+Then load strategy type + params from YAML for a **strategy registry**.
+
+---
+
+## Troubleshooting
+
+* **Multiple binaries**
+  `error: cargo run could not determine which binary to run`
+  → Use `--bin ank-cli` or `--bin optimize`.
+
+* **YAML integers**
+  `start_ts: invalid type: string "1_725_..."`
+  → Use plain integers (no underscores) or don’t quote numbers.
+
+* **Serde for IndexMap**
+  Ensure `indexmap` has the `serde` feature enabled in workspace; otherwise `Serialize/Deserialize` fails.
+
+* **Borrow checker (Aave resource/position)**
+  When mutably borrowing a reserve and immutably querying user pos, split blocks or clone values to avoid `E0499/E0502`.
+
+* **Name collisions (`out` variable)**
+  Don’t reuse `out` for both your `ExecOutcome` and local amounts; rename local to `amt_out`.
+
+* **HF violations on withdraw**
+  The Aave `withdraw` gate enforces HF≥1 post-action. If capped, the error is intentional—reduce requested amount or repay first.
+
+---
+
+## Roadmap (next milestones)
+
+* **M5 – Strategy library & reporting**
+
+  * Formal `Strategy` trait + registry; multiple strategies selectable via YAML.
+  * Rich end-of-run report (Top-K from optimizer, plots for LTV/HF/Net/Drawdown).
+  * Scenario packs (shock sets) and batch runner.
+
+* **M6 – Web showcase / notebooks**
+
+  * Minimal web UI to load configs, run sims, and visualize metrics.
+  * Python bindings or notebooks for advanced analysis & calibration.
+
+---
+
+## License / Notes
+
+This is a research/backtesting tool. It **does not** simulate all production risks (MEV, oracle latency, gas, slippage nuances, liquidation bonuses across chains). Protocol models are simplified; use cautiously for decision-making.
 
 ---

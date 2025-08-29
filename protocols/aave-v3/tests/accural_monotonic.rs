@@ -1,4 +1,5 @@
 use ank_accounting::TokenId;
+use ank_protocol::Protocol;
 use ank_protocol_aave_v3 as aave;
 
 #[test]
