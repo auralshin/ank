@@ -376,6 +376,7 @@ fn main() -> Result<()> {
             }
 
             // 3) Auto-sweep: deposit any idle wallet ETH
+            // @auralshin - consider min threshold
             let wallet_eth = portfolios
                 .get(&user_id)
                 .map(|b| b.get(TokenId(1)))
@@ -401,8 +402,9 @@ fn main() -> Result<()> {
             };
 
             if dep_val > 0 {
-                let low = lev.target_ltv_bps.saturating_sub(lev.band_bps);
-                let high = lev.target_ltv_bps.saturating_add(lev.band_bps);
+                let band_extra: u64 = 50; // extra 50 bps of deadzone
+                let low = lev.target_ltv_bps.saturating_sub(lev.band_bps + band_extra);
+                let high = lev.target_ltv_bps.saturating_add(lev.band_bps + band_extra);
                 let mid_debt_e18 = dep_val.saturating_mul(lev.target_ltv_bps as u128) / 10_000u128;
 
                 // read current px (oracle mid carried on Aave)
@@ -418,6 +420,11 @@ fn main() -> Result<()> {
                 if ltv_now < low {
                     // --- Leverage up: borrow USDT → (queue) swap USDT→ETH ---
                     let need_val = mid_debt_e18.saturating_sub(debt_val);
+                    // @auralshin - Fix later
+                    // const MIN_REBALANCE_USD_E18: u128 = 50_000u128 * WAD; // $50k
+
+                    // if need_val < MIN_REBALANCE_USD_E18 { /* skip */ }
+
                     if need_val > 0 {
                         let need_usdt_units = if usdt_px > 0 { need_val / usdt_px } else { 0 };
 
@@ -622,11 +629,7 @@ fn main() -> Result<()> {
             }
         };
         let hf_bps_capped = hf_bps.min(1_000_000);
-        let dd_usd = risk_acc.update(
-            ts_for_metrics.saturating_mul(1000),
-            net_value_e18,
-            hf_bps_capped,
-        );
+        let dd_usd = risk_acc.update(ts_for_metrics, net_value_e18, hf_bps_capped);
 
         // Extra per-tick metrics
         let wallet_eth_units: u128 = engine
