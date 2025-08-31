@@ -1,6 +1,7 @@
 // strategy/examples/src/strategies.rs
 use ank_accounting::{TokenId, UserId};
 use ank_exec::{Tx, TxBundle};
+use ank_math::{wad_div, wad_mul, RAY, WAD};
 use ank_protocol::Action;
 use ank_strategy_sdk::{Strategy, StrategyCtx};
 use serde_json::json;
@@ -18,7 +19,7 @@ impl Strategy for PingPong {
                         action: Action::Noop,
                     },
                     Tx {
-                        to: "uniswap-v4".to_string(),
+                        to: "uniswap-v3".to_string(),
                         action: Action::Noop,
                     },
                 ],
@@ -88,7 +89,7 @@ impl Strategy for UniOnce {
         if ctx.step_idx == 0 {
             vec![TxBundle {
                 txs: vec![Tx {
-                    to: "uniswap-v4".into(),
+                    to: "uniswap-v3".into(),
                     action: Action::Custom(json!({
                         "kind":"add_liquidity","token0": self.t0.0, "token1": self.t1.0,
                         "amount0": self.add0.to_string(), "amount1": self.add1.to_string()
@@ -98,7 +99,7 @@ impl Strategy for UniOnce {
         } else if ctx.step_idx == 2 {
             vec![TxBundle {
                 txs: vec![Tx {
-                    to: "uniswap-v4".into(),
+                    to: "uniswap-v3".into(),
                     action: Action::Custom(json!({
                         "kind":"swap_exact_in","token_in": self.t0.0,
                         "amount_in": self.swap_in.to_string(), "min_out": "1"
@@ -108,26 +109,6 @@ impl Strategy for UniOnce {
         } else {
             vec![]
         }
-    }
-}
-
-/// ------------------- helpers for complex strategies -------------------
-
-const WAD: u128 = 1_000_000_000_000_000_000u128;
-const RAY: u128 = 1_000_000_000_000_000_000_000_000_000u128;
-
-fn wad_mul(a: u128, b: u128) -> u128 {
-    if a == 0 || b == 0 {
-        0
-    } else {
-        a.saturating_mul(b) / WAD
-    }
-}
-fn wad_div(a: u128, b: u128) -> u128 {
-    if b == 0 {
-        0
-    } else {
-        a.saturating_mul(WAD) / b
     }
 }
 

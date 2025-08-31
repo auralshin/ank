@@ -11,10 +11,11 @@ members = [
   "strategy/sdk",
   "strategy/examples",
   "protocols/aave-v3",
-  "protocols/uniswap-v4",
+  "protocols/uniswap-v3",
   "protocols/pendle",
   "protocols/lido",
   "apps/cli",
+  "bindings",
 ]
 resolver = "2"
 
@@ -35,3 +36,4 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 clap = { version = "4", features = ["derive"] }
 indexmap = { version = "2", features = ["serde"] }
+ts-rs = { version = "11", features = ["indexmap-impl"] }

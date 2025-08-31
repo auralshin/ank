@@ -94,9 +94,9 @@ fn run_one(target: u64, band: u64, deposit: u128) -> Result<(u128, u64, u128, f6
     );
     registry.insert("aave-v3".into(), Box::new(aave));
     registry.insert(
-        "uniswap-v4".into(),
-        Box::new(ank_protocol_uniswap_v4::UniswapV4::new(
-            ank_protocol_uniswap_v4::PoolConfig {
+        "uniswap-v3".into(),
+        Box::new(ank_protocol_uniswap_v3::Uniswapv3::new(
+            ank_protocol_uniswap_v3::PoolConfig {
                 token0: TokenId(1),
                 token1: TokenId(2),
                 fee_bps: 30,

@@ -1,22 +1,42 @@
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "ts-bindings")]
+use ts_rs::TS;
 
 use ank_accounting::{BalancesDelta, Timestamp, UserId};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-bindings", derive(TS))]
+#[cfg_attr(
+    feature = "ts-bindings",
+    ts(export, export_to = "../../bindings/types/Action.d.ts")
+)]
 pub enum Action {
     Noop,
-    Custom(serde_json::Value),
+    // serde_json::Value → TS any
+    Custom(#[cfg_attr(feature = "ts-bindings", ts(type = "any"))] serde_json::Value),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-bindings", derive(TS))]
+#[cfg_attr(
+    feature = "ts-bindings",
+    ts(export, export_to = "../../bindings/types/Event.d.ts")
+)]
 pub enum Event {
     Info(String),
-    Custom(serde_json::Value),
+    Custom(#[cfg_attr(feature = "ts-bindings", ts(type = "any"))] serde_json::Value),
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-bindings", derive(TS))]
+#[cfg_attr(
+    feature = "ts-bindings",
+    ts(export, export_to = "../../bindings/types/ExecOutcome.d.ts")
+)]
 pub struct ExecOutcome {
+    // BalancesDelta (map<TokenId, i128>) → Record<number, string>
+    #[cfg_attr(feature = "ts-bindings", ts(type = "Record<number, string>"))]
     pub delta: BalancesDelta,
     pub gas_used: u64,
     pub events: Vec<Event>,

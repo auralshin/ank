@@ -11,3 +11,7 @@ indexmap.workspace = true
 ank-protocol = { path = "../../core/protocol" }
 ank-accounting = { path = "../../core/accounting" }
 ank-math = { path = "../../core/math" }
+ts-rs = { workspace = true, optional = true }
+
+[features]
+ts-bindings = ["dep:ts-rs"]

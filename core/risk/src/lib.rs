@@ -1,4 +1,6 @@
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "ts-bindings")]
+use ts_rs::TS;
 
 const WAD_F64: f64 = 1e18;
 const TICKS_PER_YEAR: f64 = 31_536_000.0; // assume 1s per tick (365d)
@@ -37,6 +39,12 @@ pub struct RiskAccumulator {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-bindings", derive(TS))]
+#[cfg_attr(
+    feature = "ts-bindings",
+    ts(export, export_to = "../../bindings/types/RiskSummary.d.ts")
+)]
+
 pub struct RiskSummary {
     pub ticks: u64,
     pub min_hf_bps: u64,
@@ -67,6 +75,11 @@ pub struct RiskSummary {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-bindings", derive(TS))]
+#[cfg_attr(
+    feature = "ts-bindings",
+    ts(export, export_to = "../../bindings/types/RiskSnapshot.d.ts")
+)]
 pub struct RiskSnapshot {
     pub ts: u64,
     pub wallet_value_e18: u128,
@@ -224,6 +237,11 @@ impl RiskAccumulator {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[cfg_attr(feature = "ts-bindings", derive(TS))]
+#[cfg_attr(
+    feature = "ts-bindings",
+    ts(export, export_to = "../../bindings/types/RiskSummaryUsd.d.ts")
+)]
 pub struct RiskSummaryUsd {
     pub days: u64,
     pub ticks: u64,

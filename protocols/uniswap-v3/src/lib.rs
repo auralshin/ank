@@ -1,15 +1,21 @@
+use ank_accounting::{Timestamp, TokenId, UserId};
+use ank_protocol::{Action, Event, ExecOutcome, Protocol};
 use anyhow::{bail, Result};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "ts-bindings")]
+use ts_rs::TS;
 
-use ank_accounting::{Timestamp, TokenId, UserId};
-use ank_math::wad_mul;
-use ank_protocol::{Action, Event, ExecOutcome, Protocol};
-
-/// One pool (token0, token1), constant product x*y=k, LP shares, fee in bps
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-bindings", derive(TS))]
+#[cfg_attr(
+    feature = "ts-bindings",
+    ts(export, export_to = "../../bindings/types/uniswap/PoolConfig.d.ts")
+)]
 pub struct PoolConfig {
+    #[cfg_attr(feature = "ts-bindings", ts(type = "number"))]
     pub token0: TokenId,
+    #[cfg_attr(feature = "ts-bindings", ts(type = "number"))]
     pub token1: TokenId,
     pub fee_bps: u16, // e.g. 30 = 0.30%
 }
@@ -134,11 +140,11 @@ fn integer_sqrt(x: u128) -> u128 {
 // ------- Protocol wrapper
 
 #[derive(Default)]
-pub struct UniswapV4 {
+pub struct Uniswapv3 {
     pool: Option<Pool>,
 }
 
-impl UniswapV4 {
+impl Uniswapv3 {
     pub fn new(cfg: PoolConfig) -> Self {
         Self {
             pool: Some(Pool::new(cfg)),
@@ -154,26 +160,36 @@ impl UniswapV4 {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind")]
-enum UniMsg {
+#[cfg_attr(feature = "ts-bindings", derive(TS))]
+#[cfg_attr(
+    feature = "ts-bindings",
+    ts(export, export_to = "../../bindings/types/uniswap/UniswapAction.d.ts")
+)]
+pub enum UniMsg {
     #[serde(rename = "add_liquidity")]
     AddLiquidity {
         token0: u32,
         token1: u32,
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         #[serde(deserialize_with = "de_u128_any")]
         amount0: u128,
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         #[serde(deserialize_with = "de_u128_any")]
         amount1: u128,
     },
     #[serde(rename = "remove_liquidity")]
     RemoveLiquidity {
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         #[serde(deserialize_with = "de_u128_any")]
         shares: u128,
     },
     #[serde(rename = "swap_exact_in")]
     SwapExactIn {
         token_in: u32,
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         #[serde(deserialize_with = "de_u128_any")]
         amount_in: u128,
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         #[serde(deserialize_with = "de_u128_any")]
         min_out: u128,
     },
@@ -211,9 +227,9 @@ where
     d.deserialize_any(V)
 }
 
-impl Protocol for UniswapV4 {
+impl Protocol for Uniswapv3 {
     fn id(&self) -> &'static str {
-        "uniswap-v4"
+        "uniswap-v3"
     }
 
     fn execute(&mut self, _ts: Timestamp, user: UserId, action: Action) -> Result<ExecOutcome> {

@@ -7,23 +7,35 @@ use ank_accounting::{Timestamp, TokenId, UserId};
 use ank_math::{ray_div, ray_mul, RAY};
 use ank_protocol::{Action, Event, ExecOutcome, Protocol};
 
-// ============================ Config & State =============================
+#[cfg(feature = "ts-bindings")]
+use ts_rs::TS;
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-bindings", derive(TS))]
+#[cfg_attr(
+    feature = "ts-bindings",
+    ts(export, export_to = "../../bindings/types/pendle/PendleConfig.d.ts")
+)]
 pub struct PendleConfig {
     /// Underlying token (e.g., ETH)
+    #[cfg_attr(feature = "ts-bindings", ts(type = "number"))]
     pub token_underlying: TokenId,
     /// SY share token (non-rebasing; underlying per share = eray / RAY)
+    #[cfg_attr(feature = "ts-bindings", ts(type = "number"))]
     pub token_sy: TokenId,
     /// Principal Token shares (match SY share units at mint time)
+    #[cfg_attr(feature = "ts-bindings", ts(type = "number"))]
     pub token_pt: TokenId,
     /// Yield Token shares (match SY share units at mint time)
+    #[cfg_attr(feature = "ts-bindings", ts(type = "number"))]
     pub token_yt: TokenId,
     /// LP token for PT↔SY AMM
+    #[cfg_attr(feature = "ts-bindings", ts(type = "number"))]
     pub token_lp: TokenId,
 
     /// Accrual rate per tick for SY exchange rate (RAY-scaled increment)
     /// new_eray = ray_mul(old_eray, RAY + yield_rate_ray_per_tick)
+    #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
     pub yield_rate_ray_per_tick: u128,
 
     /// Maturity timestamp (inclusive): PT redeemable (principal) at/after this
@@ -140,19 +152,24 @@ impl Pendle {
     }
 }
 
-// ============================== Messages =================================
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind")]
-enum Msg {
+#[cfg_attr(feature = "ts-bindings", derive(TS))]
+#[cfg_attr(
+    feature = "ts-bindings",
+    ts(export, export_to = "../../bindings/types/pendle/PendleAction.d.ts")
+)]
+pub enum Msg {
     // ---- User-level SY wrapper ----
     #[serde(rename = "wrap_sy")]
     WrapSy {
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         #[serde(deserialize_with = "de_u128_any")]
         amount_underlying: u128,
     },
     #[serde(rename = "unwrap_sy")]
     UnwrapSy {
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         #[serde(deserialize_with = "de_u128_any")]
         shares: u128,
     },
@@ -160,11 +177,13 @@ enum Msg {
     // ---- PT/YT mint/redeem/claim ----
     #[serde(rename = "mint")]
     Mint {
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         #[serde(deserialize_with = "de_u128_any")]
         amount_underlying: u128,
     },
     #[serde(rename = "mint_from_sy")]
     MintFromSy {
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         #[serde(deserialize_with = "de_u128_any")]
         sy_shares: u128,
     },
@@ -172,11 +191,13 @@ enum Msg {
     Claim {},
     #[serde(rename = "redeem_yt")]
     RedeemYt {
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         #[serde(deserialize_with = "de_u128_any")]
         shares: u128,
     },
     #[serde(rename = "redeem_pt")]
     RedeemPt {
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         #[serde(deserialize_with = "de_u128_any")]
         shares: u128,
     },
@@ -184,18 +205,22 @@ enum Msg {
     // ---- AMM: PT <-> SY ----
     #[serde(rename = "lp_add")]
     LpAdd {
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         #[serde(deserialize_with = "de_u128_any")]
         pt_in: u128,
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         #[serde(deserialize_with = "de_u128_any")]
         sy_in: u128,
     },
     #[serde(rename = "lp_remove")]
     LpRemove {
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         #[serde(deserialize_with = "de_u128_any")]
         lp_shares: u128,
     },
     #[serde(rename = "swap_exact_pt_for_sy")]
     SwapExactPtForSy {
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         #[serde(deserialize_with = "de_u128_any")]
         amount_in: u128,
         #[serde(default)]
@@ -203,6 +228,7 @@ enum Msg {
     },
     #[serde(rename = "swap_exact_sy_for_pt")]
     SwapExactSyForPt {
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         #[serde(deserialize_with = "de_u128_any")]
         amount_in: u128,
         #[serde(default)]
@@ -212,11 +238,13 @@ enum Msg {
     // ---- Admin ----
     #[serde(rename = "set_rate")]
     SetRate {
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         #[serde(deserialize_with = "de_u128_any")]
         yield_rate_ray_per_tick: u128,
     },
     #[serde(rename = "set_maturity")]
     SetMaturity {
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         #[serde(deserialize_with = "de_u128_any")]
         maturity_ts: u128,
     },
@@ -255,8 +283,6 @@ where
     }
     d.deserialize_any(V)
 }
-
-// ============================ Protocol impl ==============================
 
 impl Protocol for Pendle {
     fn id(&self) -> &'static str {
@@ -664,7 +690,6 @@ impl Protocol for Pendle {
             self.cfg.amm_fee_bps = fee_bps;
             return Ok(());
         }
-        // Ignore other payloads for safety (or wire to a synthetic user if desired)
         Ok(())
     }
 }

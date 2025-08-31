@@ -4,7 +4,7 @@ A modular, deterministic **on-chain simulator** for building and backtesting exe
 Core ideas:
 
 * A small **Engine** that advances time (ticks), routes **TxBundles** to protocols, and tracks wallet balances.
-* Pluggable **Protocols** (Aave V3, Lido wstETH, Uniswap V4, Pendle) implementing a common trait.
+* Pluggable **Protocols** (Aave V3, Lido wstETH, Uniswap V3, Pendle) implementing a common trait.
 * A **Strategy** is just code that, each tick, inspects `view_market`/`view_user` + wallet and emits actions.
 * A focused **Risk Layer** (CSV logs + summary metrics) and **Optimization** scaffolding.
 
@@ -16,7 +16,7 @@ Core ideas:
 
   * **Aave V3** (multi-asset): deposit/borrow/repay, **withdraw** (HF-safe), dynamic `set_price`, per-tick variable debt accrual, liquidation (fractional).
   * **Lido (wstETH)**: stake/unstake with **exchange\_rate\_ray** growth per tick; used as Aave collateral; price auto-synced.
-  * **Uniswap V4 (toy)**: fixed-fee pool for simple flows / price impact tests.
+  * **Uniswap V3 (toy)**: fixed-fee pool for simple flows / price impact tests.
   * **Pendle (full)**: SY wrapper, PT/YT mint/claim/redeem, PT↔SY AMM with LP shares & fees, admin rate/maturity.
 * **Strategy layer**
 
@@ -38,12 +38,12 @@ Core ideas:
 
 ## Repo layout
 
-```
+```bash
 core/                 # accounting, engine, exec, math, protocol trait, risk, oracle, replay
 protocols/
   aave-v3/            # Aave V3 simulation (multi-asset + withdraw + set_price + liquidation)
   lido/               # Lido wstETH (stake/unstake, reward rate via exchange_rate_ray)
-  uniswap-v4/         # toy pool for swaps
+  uniswap-v3/         # toy pool for swaps
   pendle/             # full PT/YT + SY + AMM
 strategy/
   sdk/                # (WIP) Strategy SDK crate
@@ -81,20 +81,20 @@ cargo build
 
 2. **Example config** (`apps/cli/examples/sim.yaml`)
 
-```yaml
-steps: 24
-start_ts: 1725000000   # unix seconds (no underscores)
-user: 1
-log_level: INFO
-risk_out_csv: "apps/cli/examples/risk_out.csv"
+    ```yaml
+    steps: 24
+    start_ts: 1725000000   # unix seconds (no underscores)
+    user: 1
+    log_level: INFO
+    risk_out_csv: "apps/cli/examples/risk_out.csv"
 
-leverage:
-  token: 1                   # borrow ETH
-  initial_deposit_units: 10000
-  target_ltv_bps: 7000       # 70%
-  band_bps: 250              # ±2.5%
-# prices_csv: "apps/cli/examples/prices.csv"   # optional: price path
-```
+    leverage:
+      token: 1                   # borrow ETH
+      initial_deposit_units: 10000
+      target_ltv_bps: 7000       # 70%
+      band_bps: 250              # ±2.5%
+    # prices_csv: "apps/cli/examples/prices.csv"   # optional: price path
+    ```
 
 3. **Run**
 
@@ -114,14 +114,14 @@ You should see:
 
 ## Risk output (CSV)
 
-**Per-tick columns**
+### Per-tick columns
 
-```
+```bash
 ts, wallet_value_e18, deposit_value_e18, debt_value_e18,
 net_value_e18, ltv_bps, hf_bps, deposits_units, debt_units, drawdown_e18
 ```
 
-**Summary rows**
+### Summary rows
 
 * two rows: a header `SUMMARY,...` and the data row with:
 
@@ -135,7 +135,7 @@ These are suitable for plotting LTV/HF/Net vs time and evaluating stress runs.
 
 `apps/cli/examples/prices.csv` (header + rows; simplest shape):
 
-```
+```bash
 ts,token,price_e18
 1725000000,1,2000_000000000000000000
 1725000000,3,2000_000000000000000000    # if you want to override; else wstETH price is synced from Lido ER

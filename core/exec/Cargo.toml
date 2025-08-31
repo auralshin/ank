@@ -10,3 +10,7 @@ serde_json.workspace = true
 indexmap.workspace = true
 ank-protocol = { path = "../protocol" }
 ank-accounting = { path = "../accounting" }
+ts-rs = { workspace = true, optional = true }
+
+[features]
+ts-bindings = ["dep:ts-rs"]

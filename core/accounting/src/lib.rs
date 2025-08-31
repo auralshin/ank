@@ -1,20 +1,52 @@
 use anyhow::Result;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "ts-bindings")]
+use ts_rs::TS;
 
 pub type Timestamp = u64;
 pub type UserId = u64;
 pub type Amount = u128;
 
+#[cfg_attr(feature = "ts-bindings", derive(TS))]
+#[cfg_attr(feature = "ts-bindings", ts(export))]
+pub struct __TsProbe {
+    pub ok: bool,
+}
+
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
+#[cfg_attr(feature = "ts-bindings", derive(TS))]
+#[cfg_attr(
+    feature = "ts-bindings",
+    ts(export, export_to = "../../bindings/types/TokenId.d.ts")
+)]
+#[cfg_attr(feature = "ts-bindings", ts(type = "number"))]
 pub struct TokenId(pub u32);
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct Balances(pub IndexMap<TokenId, Amount>);
+#[cfg_attr(feature = "ts-bindings", derive(TS))]
+#[cfg_attr(
+    feature = "ts-bindings",
+    ts(export, export_to = "../../bindings/types/Balances.d.ts")
+)]
+pub struct Balances(
+    // Map<TokenId, u128> → Record<number, string> in TS
+    #[cfg_attr(feature = "ts-bindings", ts(type = "Record<number, string>"))]
+    pub  IndexMap<TokenId, Amount>,
+);
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct BalancesDelta(pub IndexMap<TokenId, i128>);
+#[cfg_attr(feature = "ts-bindings", derive(TS))]
+#[cfg_attr(
+    feature = "ts-bindings",
+    ts(export, export_to = "../../bindings/types/BalancesDelta.d.ts")
+)]
+pub struct BalancesDelta(
+    // Map<TokenId, i128> → Record<number, string> in TS
+    #[cfg_attr(feature = "ts-bindings", ts(type = "Record<number, string>"))]
+    pub  IndexMap<TokenId, i128>,
+);
 
 impl Balances {
     pub fn get(&self, t: TokenId) -> Amount {

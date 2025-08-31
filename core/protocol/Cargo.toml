@@ -8,3 +8,7 @@ anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 ank-accounting = { path = "../accounting" }
+ts-rs = { workspace = true, optional = true }
+
+[features]
+ts-bindings = ["dep:ts-rs"]

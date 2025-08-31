@@ -4,16 +4,41 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 use ank_accounting::Timestamp;
+#[cfg(feature = "ts-bindings")]
+use ts_rs::TS;
 
 pub trait Oracle {
     fn get(&self, ts: Timestamp, key: &str) -> Option<f64>;
     fn latest(&self, key: &str) -> Option<(Timestamp, f64)>;
 }
 
+#[cfg_attr(feature = "ts-bindings", derive(TS))]
+#[cfg_attr(
+    feature = "ts-bindings",
+    ts(export, export_to = "../../bindings/types/DataPoint.d.ts")
+)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DataPoint {
+    #[cfg_attr(feature = "ts-bindings", ts(type = "number"))]
+    pub ts: Timestamp,
+    #[cfg_attr(feature = "ts-bindings", ts(type = "number"))]
+    pub value: f64,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-bindings", derive(TS))]
+#[cfg_attr(
+    feature = "ts-bindings",
+    ts(export, export_to = "../../bindings/types/SimpleOracle.d.ts")
+)]
 pub struct SimpleOracle {
-    // key -> vec of (ts, price), sorted by ts asc
-    pub data: IndexMap<String, Vec<(Timestamp, f64)>>,
+    #[cfg_attr(feature = "ts-bindings", ts(type = "Record<string, Array<DataPoint>>"))]
+    pub data: IndexMap<String, Vec<DataPoint>>,
+
+    #[cfg_attr(
+        feature = "ts-bindings",
+        ts(type = "Record<string, Record<number, string>>")
+    )]
     pub series: IndexMap<String, BTreeMap<u64, u128>>,
 }
 
@@ -51,13 +76,15 @@ impl Oracle for SimpleOracle {
     fn get(&self, ts: Timestamp, key: &str) -> Option<f64> {
         self.data
             .get(key)
-            .and_then(|v| match v.binary_search_by_key(&ts, |(t, _)| *t) {
-                Ok(i) => Some(v[i].1),
+            .and_then(|v| match v.binary_search_by_key(&ts, |d| d.ts) {
+                Ok(i) => Some(v[i].value),
                 Err(0) => None,
-                Err(i) => Some(v[i - 1].1),
+                Err(i) => Some(v[i - 1].value),
             })
     }
     fn latest(&self, key: &str) -> Option<(Timestamp, f64)> {
-        self.data.get(key).and_then(|v| v.last().copied())
+        self.data
+            .get(key)
+            .and_then(|v| v.last().map(|d| (d.ts, d.value)))
     }
 }

@@ -10,3 +10,8 @@ ank-exec = { path = "../../core/exec" }
 ank-accounting = { path = "../../core/accounting" }
 ank-protocol = { path = "../../core/protocol" }
 ank-strategy-sdk = { path = "../sdk" }
+ank-math = { path = "../../core/math" }
+ts-rs = { workspace = true, optional = true }
+
+[features]
+ts-bindings = ["dep:ts-rs"]

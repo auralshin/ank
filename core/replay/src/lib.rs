@@ -1,14 +1,22 @@
 use anyhow::Result;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "ts-bindings")]
+use ts_rs::TS;
 
 use ank_accounting::Timestamp;
 use ank_protocol::Protocol;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-bindings", derive(TS))]
+#[cfg_attr(
+    feature = "ts-bindings",
+    ts(export, export_to = "../../bindings/types/ChainEvent.d.ts")
+)]
 pub struct ChainEvent {
     pub ts: Timestamp,
     pub market_hint: Option<String>,
+    #[cfg_attr(feature = "ts-bindings", ts(type = "any"))]
     pub payload: serde_json::Value,
 }
 
@@ -20,7 +28,12 @@ impl EventIngestor {
 }
 
 /// Routed event (includes protocol target for registry routing)
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "ts-bindings", derive(TS))]
+#[cfg_attr(
+    feature = "ts-bindings",
+    ts(export, export_to = "../../bindings/types/RoutedCsvRow.d.ts")
+)]
 pub struct RoutedCsvRow {
     pub ts: u64,
     pub target: String,
@@ -50,7 +63,6 @@ pub fn load_routed_csv(path: &str) -> Result<Vec<(String, ChainEvent)>> {
     Ok(out)
 }
 
-/// Apply to a registry of protocols by `target` id (e.g., "uniswap-v4", "aave-v3")
 pub fn apply_to_registry(
     registry: &mut IndexMap<String, Box<dyn Protocol>>,
     events: &[(String, ChainEvent)],
