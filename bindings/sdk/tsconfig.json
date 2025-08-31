@@ -3,8 +3,8 @@
     "baseUrl": ".",
     "paths": {
       "@ank/types/*": ["../types/*"],
-      "@ank/pkg-web/*": ["../pkg-web/*"],
-      "@ank/pkg-node/*": ["../pkg-node/*"]
+      "@ank/pkg-web/*": ["pkg-web/*"],
+      "@ank/pkg-node/*": ["pkg-node/*"]
     },
     "esModuleInterop": true,
     "resolveJsonModule": true,
@@ -14,5 +14,5 @@
     "moduleResolution": "node",
     "lib": ["es2020", "dom"]
   },
-  "include": ["src", "../types", "../pkg-web", "../pkg-node"]
+  "include": ["src", "../types", "pkg-web", "pkg-node"]
 }

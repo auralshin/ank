@@ -29,10 +29,21 @@ pub struct ExecOutcome {
     // BalancesDelta (map<TokenId, i128>) → Record<number, string>
     #[cfg_attr(feature = "ts-bindings", ts(type = "Record<number, string>"))]
     pub delta: BalancesDelta,
+
+    // serialize u64 as string for TS/JS
+    #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
+    #[serde(serialize_with = "u64_to_string")]
     pub gas_used: u64,
+
     pub events: Vec<Event>,
 }
 
+fn u64_to_string<S>(x: &u64, s: S) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    s.serialize_str(&x.to_string())
+}
 pub trait Protocol: Send {
     fn id(&self) -> &'static str;
     fn execute(&mut self, ts: Timestamp, user: UserId, action: Action) -> Result<ExecOutcome>;
