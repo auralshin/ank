@@ -7,10 +7,7 @@ use ank_accounting::{BalancesDelta, Timestamp, UserId};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-bindings", derive(TS))]
-#[cfg_attr(
-    feature = "ts-bindings",
-    ts(export, export_to = "../../bindings/types/Action.d.ts")
-)]
+#[cfg_attr(feature = "ts-bindings", ts(export))]
 pub enum Action {
     Noop,
     // serde_json::Value → TS any
@@ -19,10 +16,7 @@ pub enum Action {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-bindings", derive(TS))]
-#[cfg_attr(
-    feature = "ts-bindings",
-    ts(export, export_to = "../../bindings/types/Event.d.ts")
-)]
+#[cfg_attr(feature = "ts-bindings", ts(export))]
 pub enum Event {
     Info(String),
     Custom(#[cfg_attr(feature = "ts-bindings", ts(type = "any"))] serde_json::Value),
@@ -30,10 +24,7 @@ pub enum Event {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-bindings", derive(TS))]
-#[cfg_attr(
-    feature = "ts-bindings",
-    ts(export, export_to = "../../bindings/types/ExecOutcome.d.ts")
-)]
+#[cfg_attr(feature = "ts-bindings", ts(export))]
 pub struct ExecOutcome {
     // BalancesDelta (map<TokenId, i128>) → Record<number, string>
     #[cfg_attr(feature = "ts-bindings", ts(type = "Record<number, string>"))]

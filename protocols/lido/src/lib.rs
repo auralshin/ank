@@ -12,10 +12,7 @@ use ts_rs::TS;
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-bindings", derive(TS))]
-#[cfg_attr(
-    feature = "ts-bindings",
-    ts(export, export_to = "../../bindings/types/lido/LidoConfig.d.ts")
-)]
+#[cfg_attr(feature = "ts-bindings", ts(export))]
 pub struct LidoConfig {
     /// Stake in this token (e.g., ETH)
     #[cfg_attr(feature = "ts-bindings", ts(type = "number"))]
@@ -90,21 +87,18 @@ impl Lido {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind")]
 #[cfg_attr(feature = "ts-bindings", derive(TS))]
-#[cfg_attr(
-    feature = "ts-bindings",
-    ts(export, export_to = "../../bindings/types/lido/LidoAction.d.ts")
-)]
+#[cfg_attr(feature = "ts-bindings", ts(export))]
 pub enum LidoMsg {
     #[serde(rename = "stake")]
     Stake {
-        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         #[serde(deserialize_with = "de_u128_any")]
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         amount: u128,
     },
     #[serde(rename = "unstake")]
     Unstake {
-        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         #[serde(deserialize_with = "de_u128_any")]
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         shares: u128,
     },
 }

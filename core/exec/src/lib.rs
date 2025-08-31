@@ -9,10 +9,7 @@ use ank_protocol::{Action, ExecOutcome, Protocol};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-bindings", derive(TS))]
-#[cfg_attr(
-    feature = "ts-bindings",
-    ts(export, export_to = "../../bindings/types/Tx.d.ts")
-)]
+#[cfg_attr(feature = "ts-bindings", ts(export))]
 pub struct Tx {
     pub to: String, // protocol id (e.g., "aave-v3", "uniswap-v3")
     // Leave as `any` for TS; protocols parse it from JSON
@@ -22,10 +19,7 @@ pub struct Tx {
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 #[cfg_attr(feature = "ts-bindings", derive(TS))]
-#[cfg_attr(
-    feature = "ts-bindings",
-    ts(export, export_to = "../../bindings/types/TxBundle.d.ts")
-)]
+#[cfg_attr(feature = "ts-bindings", ts(export))]
 pub struct TxBundle {
     pub txs: Vec<Tx>,
 }

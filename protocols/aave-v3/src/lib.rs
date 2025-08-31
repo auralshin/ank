@@ -11,10 +11,7 @@ use ts_rs::TS;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-bindings", derive(TS))]
-#[cfg_attr(
-    feature = "ts-bindings",
-    ts(export, export_to = "../../bindings/types/aave/ReserveConfig.d.ts")
-)]
+#[cfg_attr(feature = "ts-bindings", ts(export))]
 pub struct ReserveConfig {
     pub ltv_bps: u16,
     pub liq_threshold_bps: u16,
@@ -361,44 +358,41 @@ impl AaveV3 {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind")]
 #[cfg_attr(feature = "ts-bindings", derive(TS))]
-#[cfg_attr(
-    feature = "ts-bindings",
-    ts(export, export_to = "../../bindings/types/aave/AaveAction.d.ts")
-)]
+#[cfg_attr(feature = "ts-bindings", ts(export))]
 enum AaveMsg {
     #[serde(rename = "deposit")]
     Deposit {
         token: u32,
-        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         #[serde(deserialize_with = "de_u128_any")]
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         amount: u128,
     },
     #[serde(rename = "borrow")]
     Borrow {
         token: u32,
-        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         #[serde(deserialize_with = "de_u128_any")]
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         amount: u128,
     },
     #[serde(rename = "repay")]
     Repay {
         token: u32,
-        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         #[serde(deserialize_with = "de_u128_any")]
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         amount: u128,
     },
     #[serde(rename = "withdraw")]
     Withdraw {
         token: u32,
-        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         #[serde(deserialize_with = "de_u128_any")]
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         amount: u128,
     },
     #[serde(rename = "set_price")]
     SetPrice {
         token: u32,
-        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         #[serde(deserialize_with = "de_u128_any")]
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         price_e18: u128,
     },
     #[serde(rename = "liquidate")]
@@ -406,18 +400,15 @@ enum AaveMsg {
         target_user: u32,
         debt_token: u32,
         collateral_token: u32,
-        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         #[serde(deserialize_with = "de_u128_any")]
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         repay_units: u128,
     },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-bindings", derive(TS))]
-#[cfg_attr(
-    feature = "ts-bindings",
-    ts(export, export_to = "../../bindings/types/aave/PriceItem.d.ts")
-)]
+#[cfg_attr(feature = "ts-bindings", ts(export))]
 struct PriceItem {
     token: u32,
     #[serde(deserialize_with = "de_u128_any")]
@@ -427,24 +418,21 @@ struct PriceItem {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind")]
 #[cfg_attr(feature = "ts-bindings", derive(TS))]
-#[cfg_attr(
-    feature = "ts-bindings",
-    ts(export, export_to = "../../bindings/types/aave/AaveHist.d.ts")
-)]
+#[cfg_attr(feature = "ts-bindings", ts(export))]
 enum AaveHist {
     // Existing/typical admin ops
     #[serde(rename = "set_price")]
     SetPrice {
         token: u32,
-        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         #[serde(deserialize_with = "de_u128_any")]
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         price_e18: u128,
     },
     #[serde(rename = "set_variable_borrow_rate")]
     SetVarRate {
         token: u32,
-        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         #[serde(deserialize_with = "de_u128_any")]
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         ray_per_tick: u128,
     },
     #[serde(rename = "add_reserve")]
@@ -452,11 +440,11 @@ enum AaveHist {
         token: u32,
         ltv_bps: u16,
         liq_threshold_bps: u16,
-        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         #[serde(deserialize_with = "de_u128_any")]
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         price_e18: u128,
-        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         #[serde(deserialize_with = "de_u128_any")]
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         variable_rate_ray_per_tick: u128,
         liq_fraction_bps: u16,
         liq_close_factor_bps: u16,
@@ -481,8 +469,8 @@ enum AaveHist {
     #[serde(rename = "set_index_ray")]
     SetIndexRay {
         token: u32,
-        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         #[serde(deserialize_with = "de_u128_any")]
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         var_borrow_index_ray: u128,
     },
     #[serde(rename = "set_prices")]

@@ -12,10 +12,7 @@ use ts_rs::TS;
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-bindings", derive(TS))]
-#[cfg_attr(
-    feature = "ts-bindings",
-    ts(export, export_to = "../../bindings/types/pendle/PendleConfig.d.ts")
-)]
+#[cfg_attr(feature = "ts-bindings", ts(export))]
 pub struct PendleConfig {
     /// Underlying token (e.g., ETH)
     #[cfg_attr(feature = "ts-bindings", ts(type = "number"))]
@@ -155,81 +152,78 @@ impl Pendle {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind")]
 #[cfg_attr(feature = "ts-bindings", derive(TS))]
-#[cfg_attr(
-    feature = "ts-bindings",
-    ts(export, export_to = "../../bindings/types/pendle/PendleAction.d.ts")
-)]
+#[cfg_attr(feature = "ts-bindings", ts(export))]
 pub enum Msg {
     // ---- User-level SY wrapper ----
     #[serde(rename = "wrap_sy")]
     WrapSy {
-        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         #[serde(deserialize_with = "de_u128_any")]
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         amount_underlying: u128,
     },
     #[serde(rename = "unwrap_sy")]
     UnwrapSy {
-        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         #[serde(deserialize_with = "de_u128_any")]
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         shares: u128,
     },
 
     // ---- PT/YT mint/redeem/claim ----
     #[serde(rename = "mint")]
     Mint {
-        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         #[serde(deserialize_with = "de_u128_any")]
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         amount_underlying: u128,
     },
     #[serde(rename = "mint_from_sy")]
     MintFromSy {
-        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         #[serde(deserialize_with = "de_u128_any")]
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         sy_shares: u128,
     },
     #[serde(rename = "claim")]
     Claim {},
     #[serde(rename = "redeem_yt")]
     RedeemYt {
-        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         #[serde(deserialize_with = "de_u128_any")]
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         shares: u128,
     },
     #[serde(rename = "redeem_pt")]
     RedeemPt {
-        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         #[serde(deserialize_with = "de_u128_any")]
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         shares: u128,
     },
 
     // ---- AMM: PT <-> SY ----
     #[serde(rename = "lp_add")]
     LpAdd {
-        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         #[serde(deserialize_with = "de_u128_any")]
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         pt_in: u128,
-        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         #[serde(deserialize_with = "de_u128_any")]
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         sy_in: u128,
     },
     #[serde(rename = "lp_remove")]
     LpRemove {
-        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         #[serde(deserialize_with = "de_u128_any")]
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         lp_shares: u128,
     },
     #[serde(rename = "swap_exact_pt_for_sy")]
     SwapExactPtForSy {
-        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         #[serde(deserialize_with = "de_u128_any")]
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         amount_in: u128,
         #[serde(default)]
         min_out: Option<u128>,
     },
     #[serde(rename = "swap_exact_sy_for_pt")]
     SwapExactSyForPt {
-        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         #[serde(deserialize_with = "de_u128_any")]
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         amount_in: u128,
         #[serde(default)]
         min_out: Option<u128>,
@@ -238,14 +232,14 @@ pub enum Msg {
     // ---- Admin ----
     #[serde(rename = "set_rate")]
     SetRate {
-        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         #[serde(deserialize_with = "de_u128_any")]
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         yield_rate_ray_per_tick: u128,
     },
     #[serde(rename = "set_maturity")]
     SetMaturity {
-        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         #[serde(deserialize_with = "de_u128_any")]
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         maturity_ts: u128,
     },
     #[serde(rename = "set_fee_bps")]

@@ -13,10 +13,7 @@ pub trait Oracle {
 }
 
 #[cfg_attr(feature = "ts-bindings", derive(TS))]
-#[cfg_attr(
-    feature = "ts-bindings",
-    ts(export, export_to = "../../bindings/types/DataPoint.d.ts")
-)]
+#[cfg_attr(feature = "ts-bindings", ts(export))]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DataPoint {
     #[cfg_attr(feature = "ts-bindings", ts(type = "number"))]
@@ -27,10 +24,7 @@ pub struct DataPoint {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-bindings", derive(TS))]
-#[cfg_attr(
-    feature = "ts-bindings",
-    ts(export, export_to = "../../bindings/types/SimpleOracle.d.ts")
-)]
+#[cfg_attr(feature = "ts-bindings", ts(export))]
 pub struct SimpleOracle {
     #[cfg_attr(feature = "ts-bindings", ts(type = "Record<string, Array<DataPoint>>"))]
     pub data: IndexMap<String, Vec<DataPoint>>,

@@ -37,3 +37,6 @@ tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 clap = { version = "4", features = ["derive"] }
 indexmap = { version = "2", features = ["serde"] }
 ts-rs = { version = "11", features = ["indexmap-impl"] }
+
+[alias]
+ts = "test --features ts-bindings -p ank-accounting -p ank-protocol -p ank-exec -p ank-engine -p ank-oracle -p ank-risk -p ank-protocol-aave-v3 -p ank-protocol-uniswap-v3 -p ank-protocol-pendle -p ank-protocol-lido"

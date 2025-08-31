@@ -17,19 +17,13 @@ pub struct __TsProbe {
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 #[cfg_attr(feature = "ts-bindings", derive(TS))]
-#[cfg_attr(
-    feature = "ts-bindings",
-    ts(export, export_to = "../../bindings/types/TokenId.d.ts")
-)]
+#[cfg_attr(feature = "ts-bindings", ts(export))]
 #[cfg_attr(feature = "ts-bindings", ts(type = "number"))]
 pub struct TokenId(pub u32);
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-bindings", derive(TS))]
-#[cfg_attr(
-    feature = "ts-bindings",
-    ts(export, export_to = "../../bindings/types/Balances.d.ts")
-)]
+#[cfg_attr(feature = "ts-bindings", ts(export))]
 pub struct Balances(
     // Map<TokenId, u128> → Record<number, string> in TS
     #[cfg_attr(feature = "ts-bindings", ts(type = "Record<number, string>"))]
@@ -38,10 +32,7 @@ pub struct Balances(
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-bindings", derive(TS))]
-#[cfg_attr(
-    feature = "ts-bindings",
-    ts(export, export_to = "../../bindings/types/BalancesDelta.d.ts")
-)]
+#[cfg_attr(feature = "ts-bindings", ts(export))]
 pub struct BalancesDelta(
     // Map<TokenId, i128> → Record<number, string> in TS
     #[cfg_attr(feature = "ts-bindings", ts(type = "Record<number, string>"))]

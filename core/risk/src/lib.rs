@@ -40,10 +40,7 @@ pub struct RiskAccumulator {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-bindings", derive(TS))]
-#[cfg_attr(
-    feature = "ts-bindings",
-    ts(export, export_to = "../../bindings/types/RiskSummary.d.ts")
-)]
+#[cfg_attr(feature = "ts-bindings", ts(export))]
 
 pub struct RiskSummary {
     pub ticks: u64,
@@ -76,10 +73,7 @@ pub struct RiskSummary {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-bindings", derive(TS))]
-#[cfg_attr(
-    feature = "ts-bindings",
-    ts(export, export_to = "../../bindings/types/RiskSnapshot.d.ts")
-)]
+#[cfg_attr(feature = "ts-bindings", ts(export))]
 pub struct RiskSnapshot {
     pub ts: u64,
     pub wallet_value_e18: u128,
@@ -238,10 +232,7 @@ impl RiskAccumulator {
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 #[cfg_attr(feature = "ts-bindings", derive(TS))]
-#[cfg_attr(
-    feature = "ts-bindings",
-    ts(export, export_to = "../../bindings/types/RiskSummaryUsd.d.ts")
-)]
+#[cfg_attr(feature = "ts-bindings", ts(export))]
 pub struct RiskSummaryUsd {
     pub days: u64,
     pub ticks: u64,

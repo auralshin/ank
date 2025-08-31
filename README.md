@@ -284,3 +284,9 @@ Then load strategy type + params from YAML for a **strategy registry**.
 This is a research/backtesting tool. It **does not** simulate all production risks (MEV, oracle latency, gas, slippage nuances, liquidation bonuses across chains). Protocol models are simplified; use cautiously for decision-making.
 
 ---
+
+## TS Bindings
+
+```bash
+TS_RS_EXPORT_DIR="$(pwd)/bindings/types" cargo ts
+```

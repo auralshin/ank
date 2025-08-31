@@ -9,10 +9,7 @@ use ank_protocol::Protocol;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-bindings", derive(TS))]
-#[cfg_attr(
-    feature = "ts-bindings",
-    ts(export, export_to = "../../bindings/types/ChainEvent.d.ts")
-)]
+#[cfg_attr(feature = "ts-bindings", ts(export))]
 pub struct ChainEvent {
     pub ts: Timestamp,
     pub market_hint: Option<String>,
@@ -30,10 +27,7 @@ impl EventIngestor {
 /// Routed event (includes protocol target for registry routing)
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "ts-bindings", derive(TS))]
-#[cfg_attr(
-    feature = "ts-bindings",
-    ts(export, export_to = "../../bindings/types/RoutedCsvRow.d.ts")
-)]
+#[cfg_attr(feature = "ts-bindings", ts(export))]
 pub struct RoutedCsvRow {
     pub ts: u64,
     pub target: String,

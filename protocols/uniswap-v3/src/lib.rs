@@ -8,10 +8,7 @@ use ts_rs::TS;
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-bindings", derive(TS))]
-#[cfg_attr(
-    feature = "ts-bindings",
-    ts(export, export_to = "../../bindings/types/uniswap/PoolConfig.d.ts")
-)]
+#[cfg_attr(feature = "ts-bindings", ts(export))]
 pub struct PoolConfig {
     #[cfg_attr(feature = "ts-bindings", ts(type = "number"))]
     pub token0: TokenId,
@@ -161,36 +158,33 @@ impl Uniswapv3 {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind")]
 #[cfg_attr(feature = "ts-bindings", derive(TS))]
-#[cfg_attr(
-    feature = "ts-bindings",
-    ts(export, export_to = "../../bindings/types/uniswap/UniswapAction.d.ts")
-)]
+#[cfg_attr(feature = "ts-bindings", ts(export))]
 pub enum UniMsg {
     #[serde(rename = "add_liquidity")]
     AddLiquidity {
         token0: u32,
         token1: u32,
-        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         #[serde(deserialize_with = "de_u128_any")]
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         amount0: u128,
-        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         #[serde(deserialize_with = "de_u128_any")]
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         amount1: u128,
     },
     #[serde(rename = "remove_liquidity")]
     RemoveLiquidity {
-        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         #[serde(deserialize_with = "de_u128_any")]
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         shares: u128,
     },
     #[serde(rename = "swap_exact_in")]
     SwapExactIn {
         token_in: u32,
-        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         #[serde(deserialize_with = "de_u128_any")]
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         amount_in: u128,
-        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         #[serde(deserialize_with = "de_u128_any")]
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         min_out: u128,
     },
 }

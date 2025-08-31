@@ -11,10 +11,7 @@ use ank_protocol::{ExecOutcome, Protocol};
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-bindings", derive(TS))]
-#[cfg_attr(
-    feature = "ts-bindings",
-    ts(export, export_to = "../../bindings/types/EngineCtx.d.ts")
-)]
+#[cfg_attr(feature = "ts-bindings", ts(export))]
 pub struct EngineCtx {
     pub ts: Timestamp,
     pub step_idx: u64,
@@ -22,10 +19,7 @@ pub struct EngineCtx {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-bindings", derive(TS))]
-#[cfg_attr(
-    feature = "ts-bindings",
-    ts(export, export_to = "../../bindings/types/EngineMetrics.d.ts")
-)]
+#[cfg_attr(feature = "ts-bindings", ts(export))]
 pub struct EngineMetrics {
     pub steps: u64,
     pub bundles_submitted: u64,
