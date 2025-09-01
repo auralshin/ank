@@ -14,6 +14,7 @@ members = [
   "protocols/uniswap-v3",
   "protocols/pendle",
   "protocols/lido",
+  "protocols/hyperliquid",
   "apps/cli",
   "bindings",
 ]
