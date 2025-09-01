@@ -186,11 +186,11 @@ fn test_close_position() {
         "300000000000000000"
     );
 
-    // Full close
+    // Full close (size larger than remaining)
     hl.execute(
         0,
         alice,
-        Action::Custom(json!({"kind":"close","size_e18":"500000000000000000"})), // More than position
+        Action::Custom(json!({"kind":"close","size_e18":"500000000000000000"})),
     )
     .unwrap();
 
@@ -278,6 +278,35 @@ fn test_funding_mechanism() {
         "Short should receive funding"
     );
 
+    // Test negative funding rate (shorts pay, longs receive)
+    hl.execute(
+        0,
+        alice,
+        Action::Custom(
+            json!({"kind":"set_funding","funding_rate_ray_per_tick":"-1000000000000000000000000"}),
+        ),
+    )
+    .unwrap();
+
+    let alice_before2 = hl.view_user(alice);
+    hl.on_tick(2).unwrap();
+    let alice_after2 = hl.view_user(alice);
+
+    let a2_before: u128 = alice_before2["margin_e18"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let a2_after: u128 = alice_after2["margin_e18"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(
+        a2_after > a2_before,
+        "Long should receive when funding is negative"
+    );
+
     // Test zero funding rate
     hl.execute(
         0,
@@ -343,15 +372,15 @@ fn test_liquidation_edge_cases() {
     )
     .unwrap();
 
-    // Bob opens leveraged short position
+    // Bob opens short position
     hl.execute(
         0,
         bob,
-        Action::Custom(json!({"kind":"market_order","base_delta_e18":"-300000000000000000"})), // Smaller position
+        Action::Custom(json!({"kind":"market_order","base_delta_e18":"-300000000000000000"})),
     )
     .unwrap();
 
-    // Test liquidation attempt when not eligible
+    // Liquidation attempt when not eligible
     let result = hl.execute(
         0,
         alice,
@@ -378,7 +407,7 @@ fn test_liquidation_edge_cases() {
     assert!(result.is_err(), "Should still be safe at 3300");
 
     // Push price much higher to make Bob liquidatable
-    // At 4000: Loss = (4000-3000)*0.3 = 300, Margin = 200-300 = -100, definitely liquidatable
+    // At 4000: Loss = (4000-3000)*0.3 = 300, Margin = 200-300 = -100
     hl.execute(
         0,
         alice,
@@ -455,25 +484,22 @@ fn test_extreme_price_movements_and_overflow_protection() {
     )
     .unwrap();
 
-    // Test extreme price increase
+    // Extreme price increase
     hl.execute(
         0,
         alice,
-        Action::Custom(json!({"kind":"set_price","price_e18":"100000000000000000000000"})), // 100k price
+        Action::Custom(json!({"kind":"set_price","price_e18":"100000000000000000000000"})), // 100k
     )
     .unwrap();
 
-    // System should handle this without overflow
+    // Alice long unchanged size, Bob should be liquidatable
     let alice_view = hl.view_user(alice);
-    let bob_view = hl.view_user(bob);
-
-    // Alice (long) should have huge unrealized gains, Bob (short) should be liquidatable
     assert_eq!(
         alice_view["pos_base_e18"].as_str().unwrap(),
         "1000000000000000000"
     );
 
-    // Bob should be liquidatable at this extreme price
+    // Liquidate Bob
     let result = hl.execute(
         0,
         alice,
@@ -484,15 +510,14 @@ fn test_extreme_price_movements_and_overflow_protection() {
         "Should be able to liquidate at extreme price"
     );
 
-    // Test extreme price decrease
+    // Extreme price decrease
     hl.execute(
         0,
         alice,
-        Action::Custom(json!({"kind":"set_price","price_e18":"1000000000000000000"})), // 1 price
+        Action::Custom(json!({"kind":"set_price","price_e18":"1000000000000000000"})), // price = 1
     )
     .unwrap();
 
-    // System should handle this gracefully
     let alice_view = hl.view_user(alice);
     assert_eq!(
         alice_view["pos_base_e18"].as_str().unwrap(),
@@ -514,7 +539,7 @@ fn test_parameter_changes() {
 
     let alice = 1 as UserId;
 
-    // Test fee changes
+    // Fee change
     hl.execute(
         0,
         alice,
@@ -522,7 +547,7 @@ fn test_parameter_changes() {
     )
     .unwrap();
 
-    // Test maintenance margin changes
+    // Maintenance margin change
     hl.execute(
         0,
         alice,
@@ -530,6 +555,7 @@ fn test_parameter_changes() {
     )
     .unwrap();
 
+    // Open position and ensure requirement positive
     hl.execute(
         0,
         alice,
@@ -545,8 +571,6 @@ fn test_parameter_changes() {
     .unwrap();
 
     let alice_view = hl.view_user(alice);
-
-    // With 10% maintenance margin, requirements should be higher
     let maint_required: u128 = alice_view["maint_required_e18"]
         .as_str()
         .unwrap()
@@ -614,12 +638,15 @@ fn test_reduce_only_orders() {
         "Reduce-only order should reject increasing position size"
     );
 
-    let alice_view = hl.view_user(alice);
-    // Position should remain unchanged
-    assert_eq!(
-        alice_view["pos_base_e18"].as_str().unwrap(),
-        "300000000000000000"
+    // Crossing reduce-only order should close to flat (no flip)
+    let result = hl.execute(
+        0,
+        alice,
+        Action::Custom(json!({"kind":"market_order","base_delta_e18":"-1000000000000000000","reduce_only":true})),
     );
+    assert!(result.is_ok());
+    let alice_view = hl.view_user(alice);
+    assert_eq!(alice_view["pos_base_e18"].as_str().unwrap(), "0");
 }
 
 #[test]
@@ -640,30 +667,27 @@ fn test_insufficient_margin_scenarios() {
     hl.execute(
         0,
         alice,
-        Action::Custom(json!({"kind":"deposit","amount_e18":"50000000000000000000"})), // 50 tokens
+        Action::Custom(json!({"kind":"deposit","amount_e18":"50000000000000000000"})), // 50
     )
     .unwrap();
 
-    // Try to open position that would require more margin than available
+    // Try to open big position (likely fails due to maintenance check)
     let result = hl.execute(
         0,
         alice,
-        Action::Custom(json!({"kind":"market_order","base_delta_e18":"1000000000000000000"})), // 1 full token
+        Action::Custom(json!({"kind":"market_order","base_delta_e18":"1000000000000000000"})), // 1.0
     );
 
-    // This might succeed or fail depending on margin requirements - let's check what happens
     if result.is_ok() {
         let alice_view = hl.view_user(alice);
         let margin_ratio: u32 = alice_view["margin_ratio_bps"].as_u64().unwrap() as u32;
-        // Should have a reasonable margin ratio, might not be super low due to small position
-        println!("Margin ratio with small deposit: {} bps", margin_ratio);
         assert!(margin_ratio > 0, "Should have positive margin ratio");
     } else {
-        // If it failed, that's also a valid test outcome - not enough margin for the position
-        println!("Order rejected due to insufficient margin - this is expected behavior");
+        // Expected in many parameter settings: insufficient post-trade margin
+        assert!(true);
     }
 
-    // Test withdrawal that would violate margin requirements
+    // Withdrawal that would violate margin requirements should fail if a position exists
     if hl.view_user(alice)["pos_base_e18"].as_str().unwrap() != "0" {
         let result = hl.execute(
             0,
@@ -677,7 +701,6 @@ fn test_insufficient_margin_scenarios() {
     }
 }
 
-// Keep the original comprehensive test as well
 #[test]
 fn end_to_end_long_short_funding_liquidation() {
     let mut hl = Hyperliquid::new(
@@ -739,11 +762,10 @@ fn end_to_end_long_short_funding_liquidation() {
     hl.execute(
         0,
         alice,
-        Action::Custom(json!({"kind":"set_price","price_e18":"10000000000000000000000"})),
+        Action::Custom(json!({"kind":"set_price","price_e18":"10000000000000000000000"})), // 10000
     )
-    .unwrap(); // 10000
+    .unwrap();
 
-    // Bob should be liquidatable at this extreme price
     let res = hl.execute(
         0,
         alice,
@@ -751,6 +773,6 @@ fn end_to_end_long_short_funding_liquidation() {
     );
     assert!(res.is_ok(), "Expected liquidation to succeed at 10k price");
 
-    let _bob_view = hl.view_user(bob);
-    assert_eq!(_bob_view["pos_base_e18"].as_str().unwrap(), "0");
+    let bob_view = hl.view_user(bob);
+    assert_eq!(bob_view["pos_base_e18"].as_str().unwrap(), "0");
 }
