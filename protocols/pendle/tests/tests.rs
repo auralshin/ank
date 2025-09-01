@@ -216,14 +216,6 @@ fn amm_swap_slippage_revert_then_ok() {
     )
     .unwrap();
 
-    // Compute a *very high* min_out to force slippage revert.
-    // With 30 bps fee and reserves (pt=2000, sy=1000), swapping sy_in=250:
-    //   net = 250 * (10000-30) / 10000 = 249
-    //   new_x = 1000 + 249 = 1249
-    //   k = 2000 * 1000 = 2_000_000
-    //   new_y = k / new_x = 2000000 / 1249 = 1601 (floor)
-    //   out  = old_y - new_y = 2000 - 1601 = 399
-    // We’ll ask for min_out=999999999 to guarantee slippage error.
     let res = p.execute(
         0,
         alice,
