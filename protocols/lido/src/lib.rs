@@ -63,9 +63,7 @@ impl State {
         Ok(amount)
     }
     fn on_tick(&mut self, rate_ray_per_tick: u128) {
-        // exchange_rate *= (1 + rate)
-        let factor = RAY.saturating_add(rate_ray_per_tick);
-        self.exchange_rate_ray = ray_mul(self.exchange_rate_ray, factor);
+        self.exchange_rate_ray = self.exchange_rate_ray.saturating_add(rate_ray_per_tick);
     }
 }
 

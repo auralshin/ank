@@ -1,12 +1,9 @@
-// strategy/examples/src/strategies.rs
-use ank_accounting::{TokenId, UserId};
+use ank_accounting::TokenId;
 use ank_exec::{Tx, TxBundle};
-use ank_math::{wad_div, wad_mul, RAY, WAD};
+use ank_math::{wad_div, wad_mul, RAY};
 use ank_protocol::Action;
 use ank_strategy_sdk::{Strategy, StrategyCtx};
 use serde_json::json;
-
-/// ------------------- simple examples (yours) -------------------
 
 pub struct PingPong;
 impl Strategy for PingPong {
@@ -224,9 +221,6 @@ fn aave_allowed_withdraw_val(
     allowed_adj.saturating_mul(10_000u128) / (lt_tok as u128)
 }
 
-/// ------------------- complex strategies -------------------
-
-/// Aave + Lido leverage band controller with **mandatory unwind**
 pub struct AaveLidoLeverageBand {
     pub token_eth: TokenId,    // 1
     pub token_wsteth: TokenId, // 3

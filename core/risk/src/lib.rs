@@ -41,7 +41,6 @@ pub struct RiskAccumulator {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-bindings", derive(TS))]
 #[cfg_attr(feature = "ts-bindings", ts(export))]
-
 pub struct RiskSummary {
     pub ticks: u64,
     pub min_hf_bps: u64,

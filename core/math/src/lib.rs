@@ -62,9 +62,6 @@ pub fn ray_mul_sat(a: u128, b: u128) -> u128 {
     t1.saturating_add(t2).saturating_add(t3)
 }
 
-/// (a * RAY) / b computed safely (avoids overflowing a*RAY).
-/// Returns 0 if b == 0.
-
 pub fn ray_div_sat(a: u128, b: u128) -> u128 {
     if b == 0 {
         return 0;
