@@ -9,3 +9,7 @@ serde.workspace = true
 csv.workspace = true
 indexmap.workspace = true
 ank-accounting = { path = "../accounting" }
+ts-rs = { workspace = true, optional = true }
+
+[features]
+ts-bindings = ["dep:ts-rs"]

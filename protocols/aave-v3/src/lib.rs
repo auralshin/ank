@@ -3,31 +3,24 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 use ank_accounting::{Timestamp, TokenId, UserId};
-use ank_math::{ray_div, ray_mul, wad_mul, RAY};
+use ank_math::{ray_div, ray_mul, wad_div, RAY, WAD};
 use ank_protocol::{Action, Event, ExecOutcome, Protocol};
 
-const WAD: u128 = 1_000_000_000_000_000_000u128;
-
-#[inline]
-fn wad_div(a: u128, b: u128) -> u128 {
-    if b == 0 {
-        0
-    } else {
-        a.saturating_mul(WAD) / b
-    }
-}
+#[cfg(feature = "ts-bindings")]
+use ts_rs::TS;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-bindings", derive(TS))]
+#[cfg_attr(feature = "ts-bindings", ts(export))]
 pub struct ReserveConfig {
     pub ltv_bps: u16,
     pub liq_threshold_bps: u16,
     pub price_e18: u128,
     pub variable_rate_ray_per_tick: u128,
     pub liq_fraction_bps: u16, // legacy; unused in the new flow but kept for compat
-    // --- New Aave-like parameters ---
     pub liq_close_factor_bps: u16, // e.g., 5000 = 50% max repay per liquidation
-    pub liq_bonus_bps: u16,        // e.g., 500 = 5% bonus collateral to liquidator
-    pub protocol_fee_bps: u16,     // e.g., 100 = 1% of seized collateral to protocol
+    pub liq_bonus_bps: u16,    // e.g., 500 = 5% bonus collateral to liquidator
+    pub protocol_fee_bps: u16, // e.g., 100 = 1% of seized collateral to protocol
 }
 
 #[derive(Clone, Debug)]
@@ -364,51 +357,58 @@ impl AaveV3 {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind")]
+#[cfg_attr(feature = "ts-bindings", derive(TS))]
+#[cfg_attr(feature = "ts-bindings", ts(export))]
 enum AaveMsg {
     #[serde(rename = "deposit")]
     Deposit {
         token: u32,
         #[serde(deserialize_with = "de_u128_any")]
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         amount: u128,
     },
     #[serde(rename = "borrow")]
     Borrow {
         token: u32,
         #[serde(deserialize_with = "de_u128_any")]
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         amount: u128,
     },
     #[serde(rename = "repay")]
     Repay {
         token: u32,
         #[serde(deserialize_with = "de_u128_any")]
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         amount: u128,
     },
     #[serde(rename = "withdraw")]
     Withdraw {
         token: u32,
         #[serde(deserialize_with = "de_u128_any")]
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         amount: u128,
     },
     #[serde(rename = "set_price")]
     SetPrice {
         token: u32,
         #[serde(deserialize_with = "de_u128_any")]
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         price_e18: u128,
     },
-    // --- New: external liquidator action (like Aave's liquidationCall) ---
     #[serde(rename = "liquidate")]
     Liquidate {
         target_user: u32,
         debt_token: u32,
         collateral_token: u32,
         #[serde(deserialize_with = "de_u128_any")]
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         repay_units: u128,
     },
 }
 
-// -------- Historical/admin events (for `apply_historical`) --------
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-bindings", derive(TS))]
+#[cfg_attr(feature = "ts-bindings", ts(export))]
 struct PriceItem {
     token: u32,
     #[serde(deserialize_with = "de_u128_any")]
@@ -417,30 +417,34 @@ struct PriceItem {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind")]
+#[cfg_attr(feature = "ts-bindings", derive(TS))]
+#[cfg_attr(feature = "ts-bindings", ts(export))]
 enum AaveHist {
     // Existing/typical admin ops
     #[serde(rename = "set_price")]
     SetPrice {
         token: u32,
         #[serde(deserialize_with = "de_u128_any")]
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         price_e18: u128,
     },
     #[serde(rename = "set_variable_borrow_rate")]
     SetVarRate {
         token: u32,
         #[serde(deserialize_with = "de_u128_any")]
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         ray_per_tick: u128,
     },
-
-    // Add/modify reserve config
     #[serde(rename = "add_reserve")]
     AddReserve {
         token: u32,
         ltv_bps: u16,
         liq_threshold_bps: u16,
         #[serde(deserialize_with = "de_u128_any")]
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         price_e18: u128,
         #[serde(deserialize_with = "de_u128_any")]
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         variable_rate_ray_per_tick: u128,
         liq_fraction_bps: u16,
         liq_close_factor_bps: u16,
@@ -462,20 +466,15 @@ enum AaveHist {
     SetLiqBonus { token: u32, liq_bonus_bps: u16 },
     #[serde(rename = "set_protocol_fee_bps")]
     SetProtocolFee { token: u32, protocol_fee_bps: u16 },
-
-    // Force-set index (e.g., to sync with chain snapshot)
     #[serde(rename = "set_index_ray")]
     SetIndexRay {
         token: u32,
         #[serde(deserialize_with = "de_u128_any")]
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         var_borrow_index_ray: u128,
     },
-
-    // Batch prices
     #[serde(rename = "set_prices")]
     SetPrices { items: Vec<PriceItem> },
-
-    // Toggle auto liq
     #[serde(rename = "set_auto_liquidate")]
     SetAutoLiquidate { enabled: bool },
 }

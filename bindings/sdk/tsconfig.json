@@ -1,0 +1,18 @@
+{
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": {
+      "@ank/types/*": ["../types/*"],
+      "@ank/pkg-web/*": ["pkg-web/*"],
+      "@ank/pkg-node/*": ["pkg-node/*"]
+    },
+    "esModuleInterop": true,
+    "resolveJsonModule": true,
+    "skipLibCheck": true,
+    "target": "es2020",
+    "module": "es2020",
+    "moduleResolution": "node",
+    "lib": ["es2020", "dom"]
+  },
+  "include": ["src", "../types", "pkg-web", "pkg-node"]
+}

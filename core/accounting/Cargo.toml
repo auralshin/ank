@@ -7,3 +7,7 @@ edition.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 indexmap.workspace = true
+ts-rs = { workspace = true, optional = true }
+
+[features]
+ts-bindings = ["dep:ts-rs"]

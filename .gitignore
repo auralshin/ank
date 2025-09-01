@@ -6,3 +6,4 @@ node_modules
 dist
 
 **/*.csv
+**/node_modules

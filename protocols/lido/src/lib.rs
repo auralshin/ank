@@ -5,14 +5,23 @@ use serde::{Deserialize, Serialize};
 use ank_accounting::{Timestamp, TokenId, UserId};
 use ank_math::{ray_div, ray_mul, RAY};
 use ank_protocol::{Action, Event, ExecOutcome, Protocol};
+use serde::de::{Deserializer, Error as DeError, Visitor};
+use std::fmt;
+#[cfg(feature = "ts-bindings")]
+use ts_rs::TS;
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-bindings", derive(TS))]
+#[cfg_attr(feature = "ts-bindings", ts(export))]
 pub struct LidoConfig {
     /// Stake in this token (e.g., ETH)
+    #[cfg_attr(feature = "ts-bindings", ts(type = "number"))]
     pub token_in: TokenId,
     /// Receive wstETH-like share token (non-rebasing)
+    #[cfg_attr(feature = "ts-bindings", ts(type = "number"))]
     pub token_out: TokenId,
     /// Per-tick reward index growth (ray), e.g. 1e21 ≈ 1e-6 per tick
+    #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
     pub reward_rate_ray_per_tick: u128,
 }
 
@@ -54,9 +63,7 @@ impl State {
         Ok(amount)
     }
     fn on_tick(&mut self, rate_ray_per_tick: u128) {
-        // exchange_rate *= (1 + rate)
-        let factor = RAY.saturating_add(rate_ray_per_tick);
-        self.exchange_rate_ray = ray_mul(self.exchange_rate_ray, factor);
+        self.exchange_rate_ray = self.exchange_rate_ray.saturating_add(rate_ray_per_tick);
     }
 }
 
@@ -77,21 +84,23 @@ impl Lido {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind")]
-enum LidoMsg {
+#[cfg_attr(feature = "ts-bindings", derive(TS))]
+#[cfg_attr(feature = "ts-bindings", ts(export))]
+pub enum LidoMsg {
     #[serde(rename = "stake")]
     Stake {
         #[serde(deserialize_with = "de_u128_any")]
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         amount: u128,
     },
     #[serde(rename = "unstake")]
     Unstake {
         #[serde(deserialize_with = "de_u128_any")]
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         shares: u128,
     },
 }
 
-use serde::de::{Deserializer, Error as DeError, Visitor};
-use std::fmt;
 fn de_u128_any<'de, D>(d: D) -> std::result::Result<u128, D::Error>
 where
     D: Deserializer<'de>,

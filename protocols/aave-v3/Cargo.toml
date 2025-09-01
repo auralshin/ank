@@ -12,3 +12,7 @@ ank-protocol = { path = "../../core/protocol" }
 ank-accounting = { path = "../../core/accounting" }
 ank-math = { path = "../../core/math" }
 ank-risk = { path = "../../core/risk" }
+ts-rs = { workspace = true, optional = true }
+
+[features]
+ts-bindings = ["dep:ts-rs"]

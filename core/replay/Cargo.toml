@@ -11,3 +11,7 @@ csv.workspace = true
 indexmap.workspace = true
 ank-accounting = { path = "../accounting" }
 ank-protocol = { path = "../protocol" }
+ts-rs = { workspace = true, optional = true }
+
+[features]
+ts-bindings = ["dep:ts-rs"]

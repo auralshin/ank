@@ -19,7 +19,7 @@ ank-protocol = { path = "../../core/protocol" }
 ank-accounting = { path = "../../core/accounting" }
 ank-strategy-examples = { path = "../../strategy/examples" }
 ank-protocol-aave-v3 = { path = "../../protocols/aave-v3" }
-ank-protocol-uniswap-v4 = { path = "../../protocols/uniswap-v4" }
+ank-protocol-uniswap-v3 = { path = "../../protocols/uniswap-v3" }
 ank-protocol-lido = { path = "../../protocols/lido" }
 ank-strategy-sdk = { path = "../../strategy/sdk" }
 ank-replay = { path = "../../core/replay" }
