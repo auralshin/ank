@@ -11,11 +11,14 @@ importers:
       '@types/node':
         specifier: ^24.3.0
         version: 24.3.0
+      rimraf:
+        specifier: ^5.0.0
+        version: 5.0.10
       tsup:
-        specifier: ^8.5.0
+        specifier: ^8.0.0
         version: 8.5.0(typescript@5.9.2)
       typescript:
-        specifier: ^5.9.2
+        specifier: ^5.4.0
         version: 5.9.2
 
 packages:
@@ -535,6 +538,10 @@ packages:
     resolution: {integrity: sha512-qYg9KP24dD5qka9J47d0aVky0N+b4fTU89LN9iDnjB5waksiC49rvMB0PrUJQGoTmH50XPiqOvAjDfaijGxYZw==}
     engines: {node: '>=8'}
 
+  rimraf@5.0.10:
+    resolution: {integrity: sha512-l0OE8wL34P4nJH/H2ffoaniAokM2qSmrtXHmlpvYr5AVVX8msAyW0l8NVJFDxlSK4u3Uh/f41cQheDVdnYijwQ==}
+    hasBin: true
+
   rollup@4.50.0:
     resolution: {integrity: sha512-/Zl4D8zPifNmyGzJS+3kVoyXeDeT/GrsJM94sACNg9RtUE0hrHa1bNPtRSrfHTMH5HjRzce6K7rlTh3Khiw+pw==}
     engines: {node: '>=18.0.0', npm: '>=8.0.0'}
@@ -1022,6 +1029,10 @@ snapshots:
   readdirp@4.1.2: {}
 
   resolve-from@5.0.0: {}
+
+  rimraf@5.0.10:
+    dependencies:
+      glob: 10.4.5
 
   rollup@4.50.0:
     dependencies:

@@ -13,12 +13,18 @@ use std::cell::RefCell;
 use ank_accounting::{Timestamp, TokenId, UserId};
 use ank_engine::Engine;
 use ank_exec::{Tx, TxBundle};
-use ank_math::{wad_div, wad_mul, RAY, WAD};
+use ank_math::{RAY, WAD};
 use ank_protocol::Action;
-use ank_risk::RiskAccumulatorUsd; // USD/day accumulator
+use ank_risk::{compute_aave_values_from_views, RiskAccumulatorUsd};
 use serde_json::json;
 
-// ---------------- Config ----------------
+// --- Planner safety knobs (units are raw token units unless noted) ---
+const MIN_ADJUST_USD_E18: u128 = 50_000 * WAD; // skip tiny rebalances
+const MAX_ADJUST_USDT_PER_TICK: u128 = 2_000_000; // cap borrow/repay per tick (USDT units)
+const STEP_USDT: u128 = 50_000; // quantize USDT ops
+const MIN_WALLET_ETH_DEPOSIT: u128 = 1; // deposit only if >= 1 unit
+const MAX_DEPOSIT_ETH_PER_TICK: u128 = 200; // cap auto-sweep per tick (ETH units)
+const COOLDOWN_STEPS: u64 = 60; // rebalance no more than once per 60 ticks
 
 #[derive(Debug, Clone, Deserialize)]
 struct LeverageCfg {
@@ -242,6 +248,7 @@ fn main() -> Result<()> {
             liq_bonus_bps: 500,         // 5%
             protocol_fee_bps: 0,
         },
+        engine_start_ts,
     );
     aave.add_token(
         TokenId(6), // USDT
@@ -255,6 +262,7 @@ fn main() -> Result<()> {
             liq_bonus_bps: 500,
             protocol_fee_bps: 0,
         },
+        engine_start_ts,
     );
     protocols.insert("aave-v3".into(), Box::new(aave));
 
@@ -335,6 +343,9 @@ fn main() -> Result<()> {
     let user_id = cfg.user;
 
     let last_px_ts_for_planner = last_px_ts.clone();
+    let last_adjust_step: Rc<Cell<u64>> = Rc::new(Cell::new(0));
+    let last_adjust_step_planner = last_adjust_step.clone();
+
     let mut planner = move |ctx: ank_engine::EngineCtx,
                             prots: &IndexMap<String, Box<dyn ank_protocol::Protocol>>,
                             portfolios: &IndexMap<UserId, ank_accounting::Balances>|
@@ -381,13 +392,16 @@ fn main() -> Result<()> {
                 .get(&user_id)
                 .map(|b| b.get(TokenId(1)))
                 .unwrap_or(0);
-            if wallet_eth > 0 {
-                txs.push(Tx {
-                    to: "aave-v3".into(),
-                    action: Action::Custom(
-                        json!({"kind":"deposit","token":1,"amount": wallet_eth.to_string()}),
-                    ),
-                });
+            if wallet_eth >= MIN_WALLET_ETH_DEPOSIT {
+                let amount = core::cmp::min(wallet_eth, MAX_DEPOSIT_ETH_PER_TICK);
+                if amount > 0 {
+                    txs.push(Tx {
+                        to: "aave-v3".into(),
+                        action: Action::Custom(
+                            json!({"kind":"deposit","token":1,"amount": amount.to_string()}),
+                        ),
+                    });
+                }
             }
 
             // 4) LTV band control
@@ -402,12 +416,12 @@ fn main() -> Result<()> {
             };
 
             if dep_val > 0 {
-                let band_extra: u64 = 50; // extra 50 bps of deadzone
+                let band_extra: u64 = 50;
                 let low = lev.target_ltv_bps.saturating_sub(lev.band_bps + band_extra);
                 let high = lev.target_ltv_bps.saturating_add(lev.band_bps + band_extra);
                 let mid_debt_e18 = dep_val.saturating_mul(lev.target_ltv_bps as u128) / 10_000u128;
 
-                // read current px (oracle mid carried on Aave)
+                // prices
                 let eth_px = aave_mkt["reserves"]["1"]["price_e18"]
                     .as_str()
                     .and_then(|s| s.parse::<u128>().ok())
@@ -417,81 +431,75 @@ fn main() -> Result<()> {
                     .and_then(|s| s.parse::<u128>().ok())
                     .unwrap_or(WAD);
 
-                if ltv_now < low {
-                    // --- Leverage up: borrow USDT → (queue) swap USDT→ETH ---
-                    let need_val = mid_debt_e18.saturating_sub(debt_val);
-                    // @auralshin - Fix later
-                    // const MIN_REBALANCE_USD_E18: u128 = 50_000u128 * WAD; // $50k
+                // cooldown
+                let time_ok =
+                    ctx.step_idx.saturating_sub(last_adjust_step_planner.get()) >= COOLDOWN_STEPS;
 
-                    // if need_val < MIN_REBALANCE_USD_E18 { /* skip */ }
-
-                    if need_val > 0 {
-                        let need_usdt_units = if usdt_px > 0 { need_val / usdt_px } else { 0 };
-
-                        if need_usdt_units > 0 {
-                            // 1) Borrow USDT
+                if ltv_now < low && time_ok {
+                    // need to increase debt up to target
+                    let need_val = mid_debt_e18.saturating_sub(debt_val); // USD e18
+                    if need_val >= MIN_ADJUST_USD_E18 && usdt_px > 0 {
+                        let mut units = need_val / usdt_px; // USDT units
+                        units = core::cmp::min(units, MAX_ADJUST_USDT_PER_TICK);
+                        units = (units / STEP_USDT) * STEP_USDT; // quantize
+                        if units > 0 {
                             txs.push(Tx {
                                 to: "aave-v3".into(),
-                                action: Action::Custom(json!({"kind":"borrow","token":6,"amount": need_usdt_units.to_string()})),
+                                action: Action::Custom(
+                                    json!({"kind":"borrow","token":6,"amount": units.to_string()}),
+                                ),
                             });
-                            // 2) Queue oracle swap: USDT -> ETH (executed after tick)
+                            // queue swap USDT -> ETH (post-tick)
                             pending_swaps_planner.borrow_mut().push(SwapPlan {
                                 token_in: TokenId(6),
-                                amount_in: need_usdt_units,
+                                amount_in: units,
                             });
+                            last_adjust_step_planner.set(ctx.step_idx);
                         }
                     }
-                } else if ltv_now > high {
-                    // --- Deleverage: repay USDT; if short, withdraw ETH and swap ETH→USDT ---
+                } else if ltv_now > high && time_ok {
+                    // need to reduce debt towards target
                     let repay_need_val = debt_val.saturating_sub(mid_debt_e18);
-                    let repay_need_usdt = if usdt_px > 0 {
+                    let mut repay_need_usdt = if usdt_px > 0 {
                         repay_need_val / usdt_px
                     } else {
                         0
                     };
 
-                    // repay from wallet USDT
+                    // repay from wallet USDT (cap per tick)
                     let wallet_usdt = portfolios
                         .get(&user_id)
                         .map(|b| b.get(TokenId(6)))
                         .unwrap_or(0);
-                    let mut planned_repay = core::cmp::min(wallet_usdt, repay_need_usdt);
+                    let mut planned_repay = core::cmp::min(
+                        wallet_usdt,
+                        core::cmp::min(repay_need_usdt, MAX_ADJUST_USDT_PER_TICK),
+                    );
+                    planned_repay = (planned_repay / STEP_USDT) * STEP_USDT;
+
                     if planned_repay > 0 {
                         txs.push(Tx {
-                            to: "aave-v3".into(),
-                            action: Action::Custom(json!({"kind":"repay","token":6,"amount": planned_repay.to_string()})),
-                        });
+                to: "aave-v3".into(),
+                action: Action::Custom(json!({"kind":"repay","token":6,"amount": planned_repay.to_string()})),
+            });
+                        repay_need_usdt = repay_need_usdt.saturating_sub(planned_repay);
                     }
 
-                    if planned_repay < repay_need_usdt {
-                        // shortfall
-                        let short_usdt = repay_need_usdt.saturating_sub(planned_repay);
-
-                        // how much ETH we need to cover that USDT shortfall (by value)
-                        let need_eth_units = if eth_px > 0 {
-                            short_usdt.saturating_mul(usdt_px) / eth_px
-                        } else {
-                            0
-                        };
-
+                    // if still short USDT for repay, withdraw some ETH (capped) and swap ETH->USDT post-tick
+                    if repay_need_usdt > 0 && eth_px > 0 {
+                        // translate a USDT cap into ETH units using oracle mid
+                        let usdt_cap = core::cmp::min(repay_need_usdt, MAX_ADJUST_USDT_PER_TICK);
+                        let need_eth_units = usdt_cap.saturating_mul(usdt_px) / eth_px;
                         if need_eth_units > 0 {
-                            // withdraw ETH safely (Aave gate enforces HF)
                             txs.push(Tx {
-                                to: "aave-v3".into(),
-                                action: Action::Custom(json!({
-                                    "kind":"withdraw","token":1,"amount": need_eth_units.to_string()
-                                })),
-                            });
-
-                            // queue oracle swap: ETH -> USDT (executed after tick)
+                    to: "aave-v3".into(),
+                    action: Action::Custom(json!({"kind":"withdraw","token":1,"amount": need_eth_units.to_string()})),
+                });
                             pending_swaps_planner.borrow_mut().push(SwapPlan {
                                 token_in: TokenId(1),
                                 amount_in: need_eth_units,
                             });
-
-                            // schedule another repay next tick via band control, or
-                            // keep the immediate planned amount as documentation:
-                            planned_repay = planned_repay.saturating_add(short_usdt);
+                            last_adjust_step_planner.set(ctx.step_idx);
                         }
                     }
                 }
@@ -546,7 +554,18 @@ fn main() -> Result<()> {
                     // Spend what we actually have
                     let bals = engine.balances_mut(cfg.user);
                     let cur_in = bals.get(sp.token_in) as u128;
-                    let spend = cur_in.min(sp.amount_in);
+                    let spend_cap = if sp.token_in.0 == 6 {
+                        // USDT cap
+                        MAX_ADJUST_USDT_PER_TICK
+                    } else {
+                        // ETH cap ~ convert USDT cap to ETH units at oracle mid
+                        if eth_px_e18 > 0 {
+                            MAX_ADJUST_USDT_PER_TICK.saturating_mul(usdt_px_e18) / eth_px_e18
+                        } else {
+                            0
+                        }
+                    };
+                    let spend = core::cmp::min(cur_in, core::cmp::min(sp.amount_in, spend_cap));
                     if spend == 0 {
                         continue;
                     }
@@ -614,12 +633,6 @@ fn main() -> Result<()> {
         } else {
             (debt_val_e18.saturating_mul(10_000) / dep_val_e18) as u64
         };
-        let hf_bps = aave_mkt["hf_bps"]
-            .as_u64()
-            .or_else(|| aave_user["hf_bps"].as_u64())
-            .unwrap_or(u64::MAX);
-
-        // prefer candle ts if we set a price this tick; fall back to engine ts
         let ts_for_metrics = {
             let t = last_px_ts.get();
             if t > 0 {
@@ -628,6 +641,12 @@ fn main() -> Result<()> {
                 engine.ts.saturating_sub(1)
             }
         };
+        let (_dv, _lv, _ltv_bps2, hf_bps_calc) =
+            compute_aave_values_from_views(&aave_user, &aave_mkt);
+        let hf_bps = hf_bps_calc.min(1_000_000); // optional cap
+        let dd_usd = risk_acc.update(ts_for_metrics, net_value_e18, hf_bps);
+
+        // prefer candle ts if we set a price this tick; fall back to engine ts
         let hf_bps_capped = hf_bps.min(1_000_000);
         let dd_usd = risk_acc.update(ts_for_metrics, net_value_e18, hf_bps_capped);
 

@@ -3,7 +3,7 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 use ank_accounting::{Timestamp, TokenId, UserId};
-use ank_math::{ray_div, ray_mul, wad_div, RAY, WAD};
+use ank_math::{ray_div, ray_mul, ray_pow, RAY, WAD};
 use ank_protocol::{Action, Event, ExecOutcome, Protocol};
 
 #[cfg(feature = "ts-bindings")]
@@ -31,11 +31,11 @@ struct Reserve {
 }
 
 impl Reserve {
-    fn new(cfg: ReserveConfig) -> Self {
+    fn new(cfg: ReserveConfig, now: Timestamp) -> Self {
         Self {
             cfg,
             variable_borrow_index_ray: RAY,
-            last_update_ts: 0,
+            last_update_ts: now,
         }
     }
     fn accrue_to(&mut self, ts: Timestamp) {
@@ -43,13 +43,13 @@ impl Reserve {
             return;
         }
         let dt = ts - self.last_update_ts;
-        if dt == 0 {
+        if self.cfg.variable_rate_ray_per_tick == 0 {
+            self.last_update_ts = ts;
             return;
         }
-        for _ in 0..dt {
-            let one_plus = RAY + self.cfg.variable_rate_ray_per_tick;
-            self.variable_borrow_index_ray = ray_mul(self.variable_borrow_index_ray, one_plus);
-        }
+        let one_plus = RAY.saturating_add(self.cfg.variable_rate_ray_per_tick);
+        let factor = ray_pow(one_plus, dt as u64);
+        self.variable_borrow_index_ray = ray_mul(self.variable_borrow_index_ray, factor);
         self.last_update_ts = ts;
     }
     // value_e18 = units * price_e18  (no 1e18 division)
@@ -85,7 +85,7 @@ pub struct AaveV3 {
 }
 
 impl AaveV3 {
-    pub fn with_token(token: TokenId, mut cfg: ReserveConfig) -> Self {
+    pub fn with_token(token: TokenId, mut cfg: ReserveConfig, now: Timestamp) -> Self {
         let mut me = Self::default();
         // sensible defaults if not provided
         if cfg.liq_close_factor_bps == 0 {
@@ -94,18 +94,18 @@ impl AaveV3 {
         if cfg.liq_bonus_bps == 0 {
             cfg.liq_bonus_bps = 500;
         }
-        me.reserves.insert(token, Reserve::new(cfg));
+        me.reserves.insert(token, Reserve::new(cfg, now));
         me.auto_liquidate = true;
         me
     }
-    pub fn add_token(&mut self, token: TokenId, mut cfg: ReserveConfig) {
+    pub fn add_token(&mut self, token: TokenId, mut cfg: ReserveConfig, now: Timestamp) {
         if cfg.liq_close_factor_bps == 0 {
             cfg.liq_close_factor_bps = 5000;
         }
         if cfg.liq_bonus_bps == 0 {
             cfg.liq_bonus_bps = 500;
         }
-        self.reserves.insert(token, Reserve::new(cfg));
+        self.reserves.insert(token, Reserve::new(cfg, now));
     }
     fn pos_mut(&mut self, u: UserId) -> &mut UserPos {
         self.users.entry(u).or_default()
@@ -517,17 +517,15 @@ impl Protocol for AaveV3 {
     }
 
     fn on_tick(&mut self, ts: Timestamp) -> Result<()> {
-        for (_t, r) in self.reserves.iter_mut() {
+        self.last_events.clear();
+        for (_, r) in self.reserves.iter_mut() {
             r.accrue_to(ts);
         }
-        self.last_events.clear();
-
-        // Aave-like: do NOT implicitly liquidate unless auto_liquidate is enabled
         self.auto_liquidate_if_needed(ts)
     }
 
     fn execute(&mut self, ts: Timestamp, user: UserId, action: Action) -> Result<ExecOutcome> {
-        // Accrue for consistency at call time
+        self.last_events.clear();
         for (_t, r) in self.reserves.iter_mut() {
             r.accrue_to(ts);
         }
@@ -629,12 +627,7 @@ impl Protocol for AaveV3 {
                     AaveMsg::Repay { token, amount } => {
                         let t = TokenId(token);
 
-                        // --- 1) snapshot index under short mutable borrow
-                        let idx = {
-                            let r = self.res_mut(t)?;
-                            r.accrue_to(ts);
-                            r.variable_borrow_index_ray
-                        }; // r dropped
+                        let idx = self.reserves.get(&t).unwrap().variable_borrow_index_ray;
 
                         // --- 2) read current scaled
                         let cur_scaled = self
@@ -776,7 +769,7 @@ impl Protocol for AaveV3 {
         _src: Option<String>,
         payload: serde_json::Value,
     ) -> Result<()> {
-        // Accrue first to keep indices consistent
+        self.last_events.clear();
         for (_, r) in self.reserves.iter_mut() {
             r.accrue_to(ts);
         }
@@ -842,7 +835,8 @@ impl Protocol for AaveV3 {
                         },
                         protocol_fee_bps,
                     };
-                    self.reserves.insert(t, Reserve::new(cfg));
+                    let r = Reserve::new(cfg, ts);
+                    self.reserves.insert(t, r);
                     self.last_events
                         .push(format!("hist:add_reserve token={}", token));
                 }
@@ -975,8 +969,8 @@ impl Protocol for AaveV3 {
             "debts": debt,
             "dep_value_e18": dep_val.to_string(),
             "debt_value_e18": debt_val.to_string(),
-            "ltv_bps": ltv_bps,
-            "hf_bps": hf_bps
+            "ltv_bps": ltv_bps.to_string(),
+            "hf_bps": hf_bps.to_string()
         })
     }
 
@@ -986,15 +980,15 @@ impl Protocol for AaveV3 {
             out.insert(
                 k.0,
                 serde_json::json!({
-                    "ltv_bps": r.cfg.ltv_bps,
-                    "liq_threshold_bps": r.cfg.liq_threshold_bps,
+                    "ltv_bps": r.cfg.ltv_bps.to_string(),
+                    "liq_threshold_bps": r.cfg.liq_threshold_bps.to_string(),
                     "price_e18": r.cfg.price_e18.to_string(),
                     "var_borrow_index_ray": r.variable_borrow_index_ray.to_string(),
                     "rate_ray_per_tick": r.cfg.variable_rate_ray_per_tick.to_string(),
-                    "liq_fraction_bps": r.cfg.liq_fraction_bps, // legacy
-                    "liq_close_factor_bps": r.cfg.liq_close_factor_bps,
-                    "liq_bonus_bps": r.cfg.liq_bonus_bps,
-                    "protocol_fee_bps": r.cfg.protocol_fee_bps,
+                    "liq_fraction_bps": r.cfg.liq_fraction_bps.to_string(),
+                    "liq_close_factor_bps": r.cfg.liq_close_factor_bps.to_string(),
+                    "liq_bonus_bps": r.cfg.liq_bonus_bps.to_string(),
+                    "protocol_fee_bps": r.cfg.protocol_fee_bps.to_string(),
                 }),
             );
         }

@@ -1,6 +1,7 @@
 [workspace]
 members = [
   "core/accounting",
+  "core/common",
   "core/protocol",
   "core/exec",
   "core/oracle",
@@ -16,7 +17,8 @@ members = [
   "protocols/lido",
   "protocols/hyperliquid",
   "apps/cli",
-  "bindings",
+  "apps/api",
+  "bindings/wasm",
 ]
 resolver = "2"
 

@@ -1,4 +1,6 @@
+use ank_common::num_str::{I128S, U128S, U64S};
 use serde::{Deserialize, Serialize};
+
 #[cfg(feature = "ts-bindings")]
 use ts_rs::TS;
 
@@ -38,35 +40,32 @@ pub struct RiskAccumulator {
     losses: u64,
 }
 
+// ------------------------------
+// JSON/TS-FACING SUMMARY (newtypes)
+// ------------------------------
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-bindings", derive(TS))]
 #[cfg_attr(feature = "ts-bindings", ts(export))]
 pub struct RiskSummary {
-    pub ticks: u64,
-    pub min_hf_bps: u64,
-    pub max_hf_bps: u64,
-    pub max_drawdown_e18: u128,
+    pub ticks: U64S,
+    pub min_hf_bps: U64S,
+    pub max_hf_bps: U64S,
+    pub max_drawdown_e18: U128S,
 
-    /// Annualized volatility of returns (per-tick → annualized), unitless.
     pub vol_annual: f64,
-    /// Sharpe with rf=0 (annualized).
     pub sharpe: f64,
-    /// Sortino with rf=0 (annualized).
     pub sortino: f64,
 
-    /// Terminal net, initial net, and total PnL (all in e18).
-    pub terminal_net_e18: u128,
-    pub initial_net_e18: u128,
-    pub total_pnl_e18: i128,
+    pub terminal_net_e18: U128S,
+    pub initial_net_e18: U128S,
+    pub total_pnl_e18: I128S,
 
-    /// Total return over the run (unitless), APR (linearized), APY (compounded).
     pub total_return: f64,
     pub apr: f64,
     pub apy: f64,
 
-    /// Win/loss counts and win rate.
-    pub wins: u64,
-    pub losses: u64,
+    pub wins: U64S,
+    pub losses: U64S,
     pub win_rate: f64,
 }
 
@@ -205,25 +204,26 @@ impl RiskAccumulator {
         };
 
         RiskSummary {
-            ticks: self.n,
-            min_hf_bps: self.min_hf_bps,
-            max_hf_bps: self.max_hf_bps,
-            max_drawdown_e18: self.max_drawdown_e18,
+            // wrap primitives into JSON-safe newtypes
+            ticks: U64S(self.n),
+            min_hf_bps: U64S(self.min_hf_bps),
+            max_hf_bps: U64S(self.max_hf_bps),
+            max_drawdown_e18: U128S(self.max_drawdown_e18),
 
             vol_annual,
             sharpe,
             sortino,
 
-            terminal_net_e18: self.terminal_net_e18,
-            initial_net_e18: self.initial_net_e18,
-            total_pnl_e18,
+            terminal_net_e18: U128S(self.terminal_net_e18),
+            initial_net_e18: U128S(self.initial_net_e18),
+            total_pnl_e18: I128S(total_pnl_e18),
 
             total_return,
             apr,
             apy,
 
-            wins,
-            losses,
+            wins: U64S(wins),
+            losses: U64S(losses),
             win_rate,
         }
     }
@@ -367,55 +367,57 @@ impl RiskAccumulatorUsd {
             self.cur_day = None;
         }
 
-        // build daily returns
-        let mut rets: Vec<f64> = Vec::new();
+        // build daily log returns r_i = ln(P_i / P_{i-1})
+        let mut log_rets: Vec<f64> = Vec::new();
         for i in 1..self.daily_closes.len() {
             let p0 = self.daily_closes[i - 1].1;
             let p1 = self.daily_closes[i].1;
-            if p0 > 0.0 {
-                rets.push((p1 / p0) - 1.0);
+            if p0 > 0.0 && p1 > 0.0 {
+                log_rets.push((p1 / p0).ln());
             }
         }
         let days = self.daily_closes.len() as u64;
 
-        // stats
-        let (mean, std) = mean_std(&rets);
-        let downside_std = std_downside(&rets);
-        let vol_annual = std * DAYS_PER_YEAR.sqrt();
-        let sharpe = if std > 0.0 {
-            mean / std * DAYS_PER_YEAR.sqrt()
+        // stats (log returns)
+        let (mean_log, std_log) = mean_std(&log_rets);
+        let downside_log = std_downside(&log_rets); // downside std of negative log rets (vs 0)
+        let vol_annual = std_log * DAYS_PER_YEAR.sqrt();
+        let sharpe = if std_log > 0.0 {
+            (mean_log / std_log) * DAYS_PER_YEAR.sqrt()
         } else {
             0.0
         };
-        let sortino = if downside_std > 0.0 {
-            mean / downside_std * DAYS_PER_YEAR.sqrt()
+        let sortino = if downside_log > 0.0 {
+            (mean_log / downside_log) * DAYS_PER_YEAR.sqrt()
         } else {
             0.0
         };
 
+        // PnL horizon (years from timestamps)
         let initial = self.initial_usd.unwrap_or(0.0);
         let terminal = self.terminal_usd;
+
         let total_ret = if initial > 0.0 {
             (terminal / initial) - 1.0
         } else {
             0.0
         };
 
-        let (apr, apy) = {
-            // first_ts/last_ts are guaranteed seconds now
-            let years = match (self.first_ts, self.last_ts) {
-                (Some(t0), Some(t1)) if t1 > t0 => {
-                    ((t1 - t0) as f64) / (SECS_PER_DAY as f64 * DAYS_PER_YEAR)
-                }
-                _ => 0.0,
-            };
-            if years > 0.0 {
-                let apr = total_ret / years;
-                let apy = (1.0 + total_ret).powf(1.0 / years) - 1.0;
-                (apr, apy)
-            } else {
-                (0.0, 0.0)
+        let years = match (self.first_ts, self.last_ts) {
+            (Some(t0), Some(t1)) if t1 > t0 => {
+                (t1 - t0) as f64 / (SECS_PER_DAY as f64 * DAYS_PER_YEAR)
             }
+            _ => 0.0,
+        };
+
+        // Time-based APR/APY
+        let (apr, apy) = if years > 0.0 && initial > 0.0 && terminal > 0.0 {
+            let ln_total = (terminal / initial).ln(); // cumulative log return
+            let apr = total_ret / years; // linearized
+            let apy = (ln_total / years).exp() - 1.0; // compounding on log scale
+            (apr, apy)
+        } else {
+            (0.0, 0.0)
         };
 
         let wins = self.wins;
@@ -471,12 +473,7 @@ fn std_downside(xs: &[f64]) -> f64 {
 pub fn compute_aave_values_from_views(
     aave_user: &serde_json::Value,
     aave_mkt: &serde_json::Value,
-) -> (
-    u128, /*dep_val_e18*/
-    u128, /*debt_val_e18*/
-    u64,  /*ltv_bps*/
-    u64,  /*hf_bps*/
-) {
+) -> (u128, u128, u64, u64) {
     let mut dep_val: u128 = 0;
     let mut debt_val: u128 = 0;
 
@@ -485,7 +482,6 @@ pub fn compute_aave_values_from_views(
         .and_then(|v| v.as_object())
         .cloned()
         .unwrap_or_default();
-
     let parse_units = |s: &serde_json::Value| -> u128 {
         match s {
             serde_json::Value::String(t) => t.parse::<u128>().unwrap_or(0),
@@ -498,8 +494,8 @@ pub fn compute_aave_values_from_views(
         for (k, v) in deps {
             let units = parse_units(v);
             if let Some(r) = reserves.get(k) {
-                let price_e18 = r.get("price_e18").map(parse_units).unwrap_or(0);
-                dep_val = dep_val.saturating_add(units.saturating_mul(price_e18));
+                let px = r.get("price_e18").map(parse_units).unwrap_or(0);
+                dep_val = dep_val.saturating_add(units.saturating_mul(px));
             }
         }
     }
@@ -507,8 +503,8 @@ pub fn compute_aave_values_from_views(
         for (k, v) in debts {
             let units = parse_units(v);
             if let Some(r) = reserves.get(k) {
-                let price_e18 = r.get("price_e18").map(parse_units).unwrap_or(0);
-                debt_val = debt_val.saturating_add(units.saturating_mul(price_e18));
+                let px = r.get("price_e18").map(parse_units).unwrap_or(0);
+                debt_val = debt_val.saturating_add(units.saturating_mul(px));
             }
         }
     }
@@ -519,21 +515,22 @@ pub fn compute_aave_values_from_views(
         (debt_val.saturating_mul(10_000) / dep_val) as u64
     };
 
-    // HF ≈ (Collateral * LT) / Debt. Use min(liq_threshold_bps) across reserves.
-    let mut liq_threshold_bps: u128 = 0;
+    // Use min liq_threshold_bps across reserves (conservative)
+    let mut liq_threshold_bps: u128 = u128::MAX;
     for (_k, r) in reserves.iter() {
         if let Some(lt) = r.get("liq_threshold_bps").and_then(|x| x.as_u64()) {
-            let lt = lt as u128;
-            if liq_threshold_bps == 0 || lt < liq_threshold_bps {
-                liq_threshold_bps = lt;
-            }
+            liq_threshold_bps = liq_threshold_bps.min(lt as u128);
         }
     }
+    if liq_threshold_bps == u128::MAX {
+        liq_threshold_bps = 0;
+    }
+
     let hf_bps: u64 = if debt_val == 0 {
         u64::MAX
     } else {
-        let num = dep_val.saturating_mul(liq_threshold_bps);
-        ((num / 10_000).saturating_mul(10_000) / debt_val) as u64
+        // HF (bps) ≈ (CollateralValue * liq_threshold_bps) / DebtValue
+        (dep_val.saturating_mul(liq_threshold_bps) / debt_val) as u64
     };
 
     (dep_val, debt_val, ltv_bps, hf_bps)

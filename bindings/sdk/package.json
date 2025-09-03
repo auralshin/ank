@@ -2,36 +2,56 @@
   "name": "@ank/sdk",
   "version": "0.1.0",
   "type": "module",
-  "main": "./dist/index.cjs",
-  "module": "./dist/index.mjs",
-  "types": "./dist/index.d.ts",
+  "main": "dist/index-node.cjs",
+  "module": "dist/index-web.js",
+  "types": "dist/index.d.ts",
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.mjs",
-      "require": "./dist/index.cjs"
+      "browser": {
+        "import": "./dist/index-web.js",
+        "types": "./dist/index.d.ts"
+      },
+      "import": "./dist/index-node.mjs",
+      "require": "./dist/index-node.cjs",
+      "types": "./dist/index.d.ts"
     },
-    "./pkg-web/*": "./pkg-web/*",
-    "./pkg-node/*": "./pkg-node/*",
-    "./types/*": "./types/*"
+    "./web": {
+      "import": "./dist/index-web.js",
+      "types": "./dist/index-web.d.ts"
+    },
+    "./node": {
+      "import": "./dist/index-node.mjs",
+      "require": "./dist/index-node.cjs",
+      "types": "./dist/index-node.d.ts"
+    }
   },
   "files": [
     "dist",
-    "pkg-web",
-    "pkg-node",
-    "types"
+    "wasm-pkg"
   ],
   "scripts": {
-    "build:types": "TS_RS_EXPORT_DIR=../types cargo test --workspace --features ts-bindings -q && cp -r ../types ./types",
-    "build:wasm:web": "wasm-pack build .. --release --target bundler --out-dir ./pkg-web --out-name ank -- --features ts-bindings,aave-v3,uniswap-v3,pendle,lido",
-    "build:wasm:node": "wasm-pack build .. --release --target nodejs --out-dir ./pkg-node --out-name ank -- --features ts-bindings,aave-v3,uniswap-v3,pendle,lido",
-    "build:js": "tsup",
-    "build": "pnpm build:types && pnpm build:wasm:web && pnpm build:wasm:node && pnpm build:js",
+    "build": "tsup",
+    "clean": "rimraf dist",
     "prepublishOnly": "pnpm build"
   },
+  "dependencies": {},
   "devDependencies": {
-    "tsup": "^8.5.0",
-    "typescript": "^5.9.2",
-    "@types/node": "^20.0.0"
+    "@types/node": "^24.3.0",
+    "rimraf": "^5.0.0",
+    "tsup": "^8.0.0",
+    "typescript": "^5.4.0"
+  },
+  "typesVersions": {
+    "*": {
+      "web": [
+        "dist/index-web.d.ts"
+      ],
+      "node": [
+        "dist/index-node.d.ts"
+      ],
+      "*": [
+        "dist/index.d.ts"
+      ]
+    }
   }
 }

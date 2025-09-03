@@ -16,6 +16,7 @@ fn borrow_above_ltv_fails() {
             liq_bonus_bps: 500,
             protocol_fee_bps: 0,
         },
+        0,
     );
 
     // deposit 1000

@@ -96,3 +96,19 @@ pub fn mul_div_small(num: u128, mul: u128, den: u128) -> u128 {
     let t2 = r.saturating_mul(mul) / den;
     t1.saturating_add(t2)
 }
+
+pub fn ray_mul_checked(a: u128, b: u128) -> Option<u128> {
+    a.checked_mul(b)?.checked_add(RAY / 2)?.checked_div(RAY)
+}
+
+pub fn ray_pow(mut base: u128, mut exp: u64) -> u128 {
+    let mut acc: u128 = RAY;
+    while exp > 0 {
+        if exp & 1 == 1 {
+            acc = ray_mul(acc, base);
+        }
+        base = ray_mul(base, base);
+        exp >>= 1;
+    }
+    acc
+}

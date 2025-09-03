@@ -1,3 +1,4 @@
+use ank_common::num_str::U128S;
 use ank_risk::RiskAccumulator;
 
 #[test]
@@ -19,7 +20,7 @@ fn dd_and_vol() {
     let s = acc.finalize();
 
     // Max DD from peak 130 down to 80 → 50
-    assert!(s.max_drawdown_e18 > 0);
+    assert!(s.max_drawdown_e18 > U128S(0));
     // Annualized volatility of returns should be > 0 for a varying series
     assert!(s.vol_annual > 0.0);
     // Sharpe should be finite (not NaN/inf) for a varying series

@@ -18,7 +18,7 @@ pub trait Oracle {
 pub struct DataPoint {
     #[cfg_attr(feature = "ts-bindings", ts(type = "number"))]
     pub ts: Timestamp,
-    #[cfg_attr(feature = "ts-bindings", ts(type = "number"))]
+    #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
     pub value: f64,
 }
 
