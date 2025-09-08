@@ -10,13 +10,11 @@ members = [
   "core/math",
   "core/engine",
   "strategy/sdk",
-  "strategy/examples",
   "protocols/aave-v3",
   "protocols/uniswap-v3",
   "protocols/pendle",
   "protocols/lido",
   "protocols/hyperliquid",
-  "apps/cli",
   "apps/api",
   "bindings/wasm",
 ]

@@ -1,6 +1,6 @@
 use ank_common::num_str::{I128S, U128S, U64S};
+use ank_math::{liquidity_math, tick_math, wad_mul, Q96};
 use serde::{Deserialize, Serialize};
-
 #[cfg(feature = "ts-bindings")]
 use ts_rs::TS;
 
@@ -38,6 +38,9 @@ pub struct RiskAccumulator {
     // win/loss counts (per tick)
     wins: u64,
     losses: u64,
+
+    first_ts: Option<u64>,
+    last_ts: Option<u64>,
 }
 
 // ------------------------------
@@ -84,10 +87,14 @@ pub struct RiskSnapshot {
 
 impl RiskAccumulator {
     /// Update with current net value (e18) and HF (bp). Returns current drawdown (e18).
-    pub fn update(&mut self, net_value_e18: u128, hf_bps: u64) -> u128 {
+    pub fn update(&mut self, ts: u64, net_value_e18: u128, hf_bps: u64) -> u128 {
+        let ts_sec: u64 = if ts > 100_000_000_000 { ts / 1000 } else { ts };
         self.n += 1;
+        if self.first_ts.is_none() {
+            self.first_ts = Some(ts_sec);
+        }
+        self.last_ts = Some(ts_sec);
 
-        // HF extrema
         self.min_hf_bps = if self.n == 1 {
             hf_bps
         } else {
@@ -138,7 +145,6 @@ impl RiskAccumulator {
         // Downside deviation (only negative returns)
         if r_t < 0.0 {
             self.dd_n += 1;
-            // accumulate r_t^2 (variance around 0 for negatives)
             self.dd_m2 += r_t * r_t;
             self.losses += 1;
         } else {
@@ -153,45 +159,68 @@ impl RiskAccumulator {
     }
 
     pub fn finalize(&self) -> RiskSummary {
-        // Returns volatility per tick
+        // Per-tick stdev
         let stdev_per_tick = if self.ret_n > 1 {
             (self.ret_m2 / ((self.ret_n - 1) as f64)).sqrt()
         } else {
             0.0
         };
-        // Annualize returns stats
-        let vol_annual = stdev_per_tick * TICKS_PER_YEAR.sqrt();
+        let years = match (self.first_ts, self.last_ts) {
+            (Some(t0), Some(t1)) if t1 > t0 => {
+                (t1 - t0) as f64 / (SECS_PER_DAY as f64 * DAYS_PER_YEAR)
+            }
+            _ => 0.0,
+        };
+        let ticks = self.ret_n.max(1) as f64;
+        let eff_tpy = if years > 0.0 {
+            ticks / years
+        } else {
+            TICKS_PER_YEAR
+        };
+
+        let vol_annual = stdev_per_tick * eff_tpy.sqrt();
         let mean_per_tick = self.ret_mean;
-        let mean_annual = mean_per_tick * TICKS_PER_YEAR;
+        let mean_annual = mean_per_tick * eff_tpy;
         let sharpe = if vol_annual > 0.0 {
             mean_annual / vol_annual
         } else {
             0.0
         };
 
-        // Downside deviation (per tick) → annualized
         let downside_per_tick = if self.dd_n > 1 {
             (self.dd_m2 / ((self.dd_n - 1) as f64)).sqrt()
         } else {
             0.0
         };
-        let downside_annual = downside_per_tick * TICKS_PER_YEAR.sqrt();
+        let downside_annual = downside_per_tick * eff_tpy.sqrt();
         let sortino = if downside_annual > 0.0 {
             mean_annual / downside_annual
         } else {
             0.0
         };
 
-        // Totals & rates
         let init = self.initial_net_e18 as f64 / WAD_F64;
         let term = self.terminal_net_e18 as f64 / WAD_F64;
         let total_return = if init > 0.0 { (term / init) - 1.0 } else { 0.0 };
-        let horizon_ticks = self.ret_n.max(1) as f64;
-        let apr = total_return * (TICKS_PER_YEAR / horizon_ticks); // linearized
-        let apy = if init > 0.0 && horizon_ticks > 0.0 {
-            (term / init).powf(TICKS_PER_YEAR / horizon_ticks) - 1.0
+
+        let (apr, apy) = if years > 0.0 && init > 0.0 && term > 0.0 {
+            let ln_total = (term / init).ln();
+            let apr = total_return / years;
+            let apy = (ln_total / years).exp() - 1.0;
+            (apr, apy)
         } else {
-            0.0
+            let horizon_ticks = ticks;
+            let apr = if horizon_ticks > 0.0 {
+                total_return * (TICKS_PER_YEAR / horizon_ticks)
+            } else {
+                0.0
+            };
+            let apy = if init > 0.0 && horizon_ticks > 0.0 {
+                (term / init).powf(TICKS_PER_YEAR / horizon_ticks) - 1.0
+            } else {
+                0.0
+            };
+            (apr, apy)
         };
 
         let total_pnl_e18 = (self.terminal_net_e18 as i128) - (self.initial_net_e18 as i128);
@@ -204,7 +233,6 @@ impl RiskAccumulator {
         };
 
         RiskSummary {
-            // wrap primitives into JSON-safe newtypes
             ticks: U64S(self.n),
             min_hf_bps: U64S(self.min_hf_bps),
             max_hf_bps: U64S(self.max_hf_bps),
@@ -495,7 +523,7 @@ pub fn compute_aave_values_from_views(
             let units = parse_units(v);
             if let Some(r) = reserves.get(k) {
                 let px = r.get("price_e18").map(parse_units).unwrap_or(0);
-                dep_val = dep_val.saturating_add(units.saturating_mul(px));
+                dep_val = dep_val.saturating_add(wad_mul(units, px));
             }
         }
     }
@@ -504,7 +532,7 @@ pub fn compute_aave_values_from_views(
             let units = parse_units(v);
             if let Some(r) = reserves.get(k) {
                 let px = r.get("price_e18").map(parse_units).unwrap_or(0);
-                debt_val = debt_val.saturating_add(units.saturating_mul(px));
+                debt_val = debt_val.saturating_add(wad_mul(units, px));
             }
         }
     }
@@ -534,4 +562,135 @@ pub fn compute_aave_values_from_views(
     };
 
     (dep_val, debt_val, ltv_bps, hf_bps)
+}
+
+/// Returns (total_liquidity_value_e18, fees_earned_e18, utilization_bps, position_health_bps)
+pub fn compute_uniswap_values_from_views(
+    uniswap_user: &serde_json::Value,
+    uniswap_market: &serde_json::Value,
+) -> (u128, u128, u64, u64) {
+    let mut liquidity_val: u128 = 0;
+    let mut fees_earned: u128 = 0;
+
+    let parse_units = |s: &serde_json::Value| -> u128 {
+        match s {
+            serde_json::Value::String(t) => t.parse::<u128>().unwrap_or(0),
+            serde_json::Value::Number(n) => n.as_u64().unwrap_or(0) as u128,
+            _ => 0,
+        }
+    };
+
+    // ---- Prices (all e18) ---------------------------------------------------
+    // Prefer deriving from sqrt_price_x96 for consistency.
+    let sqrt_price_x96: u128 = uniswap_market
+        .get("sqrt_price_x96")
+        .and_then(|v| v.as_str())
+        .and_then(|s| s.parse::<u128>().ok())
+        .unwrap_or(Q96); // default price=1
+
+    // price (token1 per token0) in e18
+    let price_1_per_0_e18: u128 = {
+        let sp = sqrt_price_x96 as f64 / Q96 as f64;
+        (sp * sp * 1e18) as u128
+    };
+
+    // If explicit prices are supplied, you may override here (optional):
+    let token0_price_e18 = uniswap_market
+        .get("token0_price_e18")
+        .map(parse_units)
+        .unwrap_or(price_1_per_0_e18); // default from sqrtP
+    let token1_price_e18 = uniswap_market
+        .get("token1_price_e18")
+        .map(parse_units)
+        .unwrap_or(1_000_000_000_000_000_000); // 1 USD
+
+    // ---- Decompose each position’s liquidity into amounts -------------------
+    let mut utilization_bps: u64 = 0;
+    let mut health_bps: u64 = 0;
+
+    if let Some(positions) = uniswap_user.get("positions").and_then(|v| v.as_array()) {
+        for pos in positions {
+            let tick_lower = pos.get("tick_lower").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+            let tick_upper = pos.get("tick_upper").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+            let liq = pos
+                .get("liquidity")
+                .and_then(|v| v.as_str())
+                .and_then(|s| s.parse::<u128>().ok())
+                .unwrap_or(0);
+
+            let sqrt_a = tick_math::get_sqrt_ratio_at_tick(tick_lower).unwrap_or(Q96);
+            let sqrt_b = tick_math::get_sqrt_ratio_at_tick(tick_upper).unwrap_or(Q96);
+            let sx = sqrt_price_x96;
+
+            let (amt0, amt1) = if sx <= sqrt_a {
+                (
+                    liquidity_math::get_amount0_for_liquidity(sqrt_a, sqrt_b, liq),
+                    0u128,
+                )
+            } else if sx < sqrt_b {
+                (
+                    liquidity_math::get_amount0_for_liquidity(sx, sqrt_b, liq),
+                    liquidity_math::get_amount1_for_liquidity(sqrt_a, sx, liq),
+                )
+            } else {
+                (
+                    0u128,
+                    liquidity_math::get_amount1_for_liquidity(sqrt_a, sqrt_b, liq),
+                )
+            };
+
+            // Value in USD e18
+            let v0 = wad_mul(amt0, token0_price_e18); // e18
+            let v1 = wad_mul(amt1, token1_price_e18); // e18
+            liquidity_val = liquidity_val.saturating_add(v0).saturating_add(v1);
+
+            // Fees (use fees_owed_* names from your Position)
+            let f0 = pos
+                .get("fees_owed_0")
+                .and_then(|v| v.as_str())
+                .and_then(|s| s.parse::<u128>().ok())
+                .unwrap_or(0);
+            let f1 = pos
+                .get("fees_owed_1")
+                .and_then(|v| v.as_str())
+                .and_then(|s| s.parse::<u128>().ok())
+                .unwrap_or(0);
+            let fv0 = wad_mul(f0, token0_price_e18);
+            let fv1 = wad_mul(f1, token1_price_e18);
+            fees_earned = fees_earned.saturating_add(fv0).saturating_add(fv1);
+
+            // Utilization (tick-math based, then map to health)
+            let sp_l =
+                tick_math::get_sqrt_ratio_at_tick(tick_lower).unwrap_or(Q96) as f64 / Q96 as f64;
+            let sp_u =
+                tick_math::get_sqrt_ratio_at_tick(tick_upper).unwrap_or(Q96) as f64 / Q96 as f64;
+            let price_lower = sp_l * sp_l;
+            let price_upper = sp_u * sp_u;
+            let sp_x = sx as f64 / Q96 as f64;
+            let current_price = sp_x * sp_x;
+
+            let util = if current_price < price_lower || current_price > price_upper {
+                0.0
+            } else {
+                let center = 0.5 * (price_lower + price_upper);
+                let half = 0.5 * (price_upper - price_lower);
+                let dist = ((current_price - center) / half).abs().min(1.0);
+                (1.0 - dist).max(0.0)
+            };
+            let util_bps = (util * 10_000.0).round() as u64;
+            utilization_bps = utilization_bps.max(util_bps); // aggregate (pick your policy)
+
+            let hbps = ((util.sqrt()) * 10_000.0).round() as u64;
+            health_bps = health_bps.max(hbps);
+        }
+    }
+
+    if health_bps == 0 {
+        health_bps = 1_000;
+    } // floor when out of range
+    if utilization_bps > 10_000 {
+        utilization_bps = 10_000;
+    }
+
+    (liquidity_val, fees_earned, utilization_bps, health_bps)
 }

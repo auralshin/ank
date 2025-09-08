@@ -20,6 +20,7 @@ pub struct DataPoint {
     pub ts: Timestamp,
     #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
     pub value: f64,
+    pub price_e18: (),
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -60,8 +61,15 @@ pub fn load_prices_csv(path: &str) -> Result<SimpleOracle, Box<dyn std::error::E
     }
     for rec in rdr.deserialize::<Row>() {
         let r = rec?;
-        let p: u128 = r.price_e18.replace('_', "").parse().unwrap_or(0);
-        o.insert(r.key, r.ts, p);
+        if let Ok(p) = r.price_e18.replace('_', "").parse::<u128>() {
+            if p > 0 {
+                o.insert(r.key, r.ts, p);
+            } else {
+                // skip zero/blank/as-bad data
+            }
+        } else {
+            // skip unparsable row
+        }
     }
     Ok(o)
 }

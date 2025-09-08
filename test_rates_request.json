@@ -1,0 +1,32 @@
+{
+  "user": 1,
+  "start_ts": 1725148800,
+  "steps": 10,
+  "initial_wallet": { "6": "5000000000000000000000" },
+  "tokens": { "WETH": 1, "USDC": 6 },
+  "protocol_ids": { "aave_id": "aave-v3", "uniswap_id": "uniswap-v3" },
+  "price_config": {
+    "kind": "constant",
+    "tokens_e18": {
+      "WETH": "1800000000000000000000",
+      "USDC": "1000000000000000000"
+    }
+  },
+  "strategy": {
+    "kind": "aave_leverage_band",
+    "aave_id": "aave-v3",
+    "uniswap_id": "uniswap-v3",
+    "collateral_token": 6,
+    "debt_token": 1,
+    "target_ltv_bps": 6500,
+    "band_bps": 200,
+    "cooldown_secs": 300,
+    "mode": "short_via_swap"
+  },
+  "rates_config": {
+    "variable_borrow_rates": {
+      "WETH": "50000000000000000000000",
+      "USDC": "20000000000000000000000"
+    }
+  }
+}

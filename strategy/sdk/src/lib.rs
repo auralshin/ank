@@ -19,7 +19,7 @@ pub struct StrategyCtx<'a> {
     pub ts: Timestamp,
     pub step_idx: u64,
     pub user: UserId,
-    view: &'a dyn StrategyView,
+    pub view: &'a dyn StrategyView,
 }
 
 impl<'a> StrategyCtx<'a> {

@@ -35,7 +35,7 @@ pub struct ExecOutcome {
     pub events: Vec<Event>,
 }
 
-pub trait Protocol: Send {
+pub trait Protocol: Send + Sync {
     fn id(&self) -> &'static str;
     fn execute(&mut self, ts: Timestamp, user: UserId, action: Action) -> Result<ExecOutcome>;
     fn view_user(&self, _user: UserId) -> serde_json::Value {

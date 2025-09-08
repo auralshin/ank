@@ -69,3 +69,42 @@ pub fn apply_to_registry(
     }
     Ok(())
 }
+
+pub fn apply_rows_at_ts(
+    registry: &mut IndexMap<String, Box<dyn Protocol>>,
+    events: &[(String, ChainEvent)],
+    at_ts: u64,
+) -> Result<()> {
+    let frame: Vec<_> = events
+        .iter()
+        .cloned()
+        .filter(|(_, ev)| ev.ts == at_ts)
+        .collect();
+    if frame.is_empty() {
+        return Ok(());
+    }
+    apply_to_registry(registry, &frame)
+}
+
+pub fn dump_routed_csv(path: &str, rows: &[RoutedCsvRow]) -> Result<()> {
+    let mut w = csv::WriterBuilder::new()
+        .has_headers(true)
+        .from_path(path)?;
+    for r in rows {
+        w.serialize(r)?;
+    }
+    w.flush()?;
+    Ok(())
+}
+
+pub fn to_routed_csv_rows(events: &[(String, ChainEvent)]) -> Vec<RoutedCsvRow> {
+    events
+        .iter()
+        .map(|(target, ev)| RoutedCsvRow {
+            ts: ev.ts,
+            target: target.clone(),
+            market_hint: ev.market_hint.clone(),
+            payload_json: ev.payload.to_string(),
+        })
+        .collect()
+}
