@@ -13,11 +13,20 @@ use std::collections::HashMap;
 use crate::mock_subgraph::{MockSubgraphProvider, UserPositionData};
 use crate::registry::build_registry;
 use crate::types::*;
+use crate::uniswap_strategy::create_uniswap_strategy;
 
 // Helper functions for consistent USD/e18 conversion
 #[inline]
 fn usd_to_e18(x: f64) -> u128 {
-    (x * 1e18) as u128
+    if !x.is_finite() || x <= 0.0 {
+        return 0;
+    }
+    let y = x * 1e18;
+    if y >= (u128::MAX as f64) {
+        u128::MAX
+    } else {
+        y.round() as u128
+    }
 }
 
 #[inline]
@@ -72,25 +81,16 @@ fn run_uniswap_backtest_sync(req: UniswapBacktestRequest) -> Result<UniswapBackt
 
     let user_id = req.user;
 
+    // Resolve token ids (e.g., WETH/USDC) from request tokens map
+    let token0_id = TokenId(*req.tokens.get("WETH").unwrap_or(&req.pool_config.token0));
+    let token1_id = TokenId(*req.tokens.get("USDC").unwrap_or(&req.pool_config.token1));
+
     // 2) Check Uniswap protocol exists and initialize pool price
     if !engine.protocols.contains_key("uniswap-v3") {
         return Err(anyhow!("Uniswap V3 protocol not found in registry"));
     }
 
     // 3) Initialize pool to correct price ($3000) before simulation starts
-    // Since we can't directly set sqrt_price_x96, we'll do a small swap to move the price
-    let small_swap_amount = 1_000_000_000_000_000_000u128; // 1 ETH in wei
-    let swap_action = Action::Custom(serde_json::json!({
-        "swap_exact_in": {
-            "token_in": 1, // ETH (token0)
-            "amount_in": small_swap_amount.to_string()
-        }
-    }));
-
-    // Execute the swap to move pool price closer to $3000
-    if let Some(proto) = engine.protocols.get_mut("uniswap-v3") {
-        let _ = proto.execute(req.start_ts, req.user, swap_action);
-    }
 
     // 3) Initialize risk accumulator following AAVE pattern
     let mut risk_accumulator = RiskAccumulator::default();
@@ -100,8 +100,8 @@ fn run_uniswap_backtest_sync(req: UniswapBacktestRequest) -> Result<UniswapBackt
     let mut market_data_provider = create_market_data_provider(req.market_data_config.clone())?;
 
     // 5) Track initial portfolio value for IL calculations
-    let initial_token0_balance = req.initial_wallet.get(&1).copied().unwrap_or(0);
-    let initial_token1_balance = req.initial_wallet.get(&6).copied().unwrap_or(0);
+    let initial_token0_balance = req.initial_wallet.get(&token0_id.0).copied().unwrap_or(0);
+    let initial_token1_balance = req.initial_wallet.get(&token1_id.0).copied().unwrap_or(0);
 
     // Initialize pool price to correct value before the loop
     if let Some(proto) = engine.protocols.get_mut("uniswap-v3") {
@@ -126,17 +126,24 @@ fn run_uniswap_backtest_sync(req: UniswapBacktestRequest) -> Result<UniswapBackt
             })),
         );
 
-        println!(
-            "Initialized pool with ETH price: ${:.2}, sqrtPriceX96: {}",
-            market_mid, sqrt_init
-        );
+        tracing::info!(price_usd = market_mid, sqrt_price_x96 = %sqrt_init, "initialized uniswap-v3 pool");
     }
 
     // 5) Run simulation
-    let time_step = (req.end_ts - req.start_ts) / req.steps;
+    let span = req.end_ts.saturating_sub(req.start_ts);
+    let time_step = std::cmp::max(1, (span + req.steps - 1) / req.steps);
     let mut snapshots = Vec::new();
     let mut step_results = Vec::new();
     let mut did_provide_liquidity = false; // Track to prevent re-minting every tick
+
+    // Instantiate chosen Uniswap strategy (supports V4Hook, Bunni, Kyber, etc.)
+    let mut strategy = create_uniswap_strategy(&req.strategy);
+    let mut last_rebalance_ts: Option<u64> = None;
+    // v4-hook valuation shim: dynamic fee scale (1.0 = baseline v3 fee accrual)
+    let mut fee_scale: f64 = 1.0;
+    // Uniswap fee units are in 1e-6; convert to bps baseline (e.g., 3000 -> 30 bps)
+    let base_fee_bps: f64 = (req.pool_config.fee_tier as f64) / 100.0;
+    let mut last_hook_events: Vec<String> = Vec::new();
 
     for step in 0..req.steps {
         let current_time = req.start_ts + step * time_step;
@@ -144,55 +151,188 @@ fn run_uniswap_backtest_sync(req: UniswapBacktestRequest) -> Result<UniswapBackt
         // Generate market data using the configured provider
         let market_data = market_data_provider.get_market_data(current_time, None)?;
 
-        // Execute strategy with proper engine pattern
+        // Execute strategy outside the planner to construct desired transactions
         let mut action = StrategyAction::Hold;
-        let market_data_clone = market_data.clone();
-        let req_clone = req.clone();
+        let mut pending_bundles: Vec<TxBundle> = Vec::new();
 
-        let mut planner = |ctx: EngineCtx,
-                           protocols: &IndexMap<String, Box<dyn Protocol>>,
-                           portfolios: &IndexMap<UserId, Balances>|
-         -> Vec<TxBundle> {
-            // Execute strategy within the planner - only mint once
-            if let Some(balances) = portfolios.get(&user_id) {
-                // Check if we already have positions
-                let mut should_provide = false;
-                if let Some(uni) = protocols.get("uniswap-v3") {
-                    let uv = uni.view_user(user_id);
-                    let position_count = uv
-                        .get("positions")
-                        .and_then(|p| p.as_array())
-                        .map(|a| a.len())
-                        .unwrap_or(0);
+        // Try running the high-level strategy API; fall back to simple logic if it errors
+        match strategy.execute_tick(
+            &engine,
+            &req,
+            &market_data,
+            step == 0,
+            current_time,
+            &mut last_rebalance_ts,
+        ) {
+            Ok(txs) => {
+                // Map returned Txs to engine-recognized bundles
+                // - Route everything to "uniswap-v3" since that's the available protocol implementation
+                // - Translate a subset of hook/CL instructions into supported actions when possible
+                for tx in txs.into_iter() {
+                    let mut v = match tx.action {
+                        Action::Custom(v) => v,
+                        _ => serde_json::Value::Null,
+                    };
 
-                    // Only provide liquidity if we don't have positions yet
-                    should_provide = position_count == 0 && !did_provide_liquidity;
-                }
-
-                if should_provide {
-                    let strategy_result = execute_uniswap_strategy_logic(
-                        ctx,
-                        balances,
-                        &req_clone,
-                        &market_data_clone,
+                    // Detect hook-only operations for reporting; skip engine execution
+                    let maybe_kind = v.get("kind").and_then(|k| k.as_str()).unwrap_or("");
+                    let is_hook_op = matches!(
+                        maybe_kind,
+                        "initialize_hook"
+                            | "update_fee"
+                            | "auto_rebalance"
+                            | "oracle_update"
+                            | "initialize_bunni_curve"
+                            | "add_bunni_liquidity"
+                            | "update_bunni_curve"
+                            | "initialize_kyber_dmm"
+                            | "add_kyber_liquidity"
+                            | "update_kyber_params"
+                            | "kyber_emergency_rebalance"
                     );
-                    action = strategy_result.0;
-                    did_provide_liquidity = true;
-                    strategy_result.1
-                } else {
-                    vec![]
-                }
-            } else {
-                vec![]
-            }
-        };
+                    if is_hook_op {
+                        // Update valuation shim state for supported hook ops
+                        if maybe_kind == "update_fee" {
+                            // Accept decimal (<=1.0) or raw bps (>1.0) or integer bps
+                            let new_fee_bps =
+                                if let Some(x) = v.get("new_fee").and_then(|n| n.as_f64()) {
+                                    if x <= 1.0 {
+                                        x * 10_000.0
+                                    } else {
+                                        x
+                                    }
+                                } else if let Some(x) = v.get("new_fee").and_then(|n| n.as_i64()) {
+                                    x as f64
+                                } else {
+                                    0.0
+                                };
 
-        // Run engine tick with planner
-        let _ = engine.tick(user_id, &mut planner)?;
+                            if new_fee_bps > 0.0 && base_fee_bps > 0.0 {
+                                fee_scale = (new_fee_bps / base_fee_bps).clamp(0.1, 10.0);
+                                last_hook_events.push(format!(
+                                    "update_fee: {:.2} bps (scale {:.3}x)",
+                                    new_fee_bps, fee_scale
+                                ));
+                            }
+                        }
+                        if maybe_kind == "auto_rebalance" {
+                            last_hook_events.push("auto_rebalance".to_string());
+                        }
+                        action = StrategyAction::HookAction {
+                            hook_type: maybe_kind.to_string(),
+                            parameters: std::collections::HashMap::new(),
+                        };
+                        // Do not push to engine; these are simulated hook side-effects
+                        continue;
+                    }
+
+                    // Translate concentrated-liquidity to the engine's v3 mint action
+                    if maybe_kind == "add_concentrated_liquidity" {
+                        if let Some(obj) = v.as_object_mut() {
+                            obj.insert(
+                                "kind".to_string(),
+                                serde_json::Value::String("mint_position".to_string()),
+                            );
+                            if let Some(lower) = obj.remove("lower_tick") {
+                                obj.insert("tick_lower".to_string(), lower);
+                            }
+                            if let Some(upper) = obj.remove("upper_tick") {
+                                obj.insert("tick_upper".to_string(), upper);
+                            }
+                            if let Some(a0) = obj.remove("amount0") {
+                                obj.insert("amount0_desired".to_string(), a0);
+                            }
+                            if let Some(a1) = obj.remove("amount1") {
+                                obj.insert("amount1_desired".to_string(), a1);
+                            }
+                            obj.entry("deadline".to_string())
+                                .or_insert(serde_json::Value::Number(serde_json::Number::from(
+                                    current_time + 3600,
+                                )));
+                        }
+                        action = StrategyAction::AddLiquidity {
+                            amount_usd: 0.0,
+                            range_lower: market_data.current_price, // informational only
+                            range_upper: market_data.current_price,
+                        };
+                    } else if maybe_kind == "remove_concentrated_liquidity" {
+                        action = StrategyAction::RemoveLiquidity { percentage: 100.0 };
+                        continue;
+                    } else if maybe_kind == "add_liquidity" {
+                        action = StrategyAction::AddLiquidity {
+                            amount_usd: 0.0,
+                            range_lower: 0.0,
+                            range_upper: 0.0,
+                        };
+                    }
+
+                    // Route to uniswap-v3 protocol
+                    pending_bundles.push(TxBundle {
+                        txs: vec![Tx {
+                            to: "uniswap-v3".to_string(),
+                            action: Action::Custom(v),
+                        }],
+                    });
+                }
+            }
+            Err(_) => {
+                // Fall back to simple one-time LP minting if strategy trait path errors
+                let market_data_clone = market_data.clone();
+                let req_clone = req.clone();
+                let mut fallback_action = StrategyAction::Hold;
+                let mut planner = |ctx: EngineCtx,
+                                   protocols: &IndexMap<String, Box<dyn Protocol>>,
+                                   portfolios: &IndexMap<UserId, Balances>|
+                 -> Vec<TxBundle> {
+                    if let Some(balances) = portfolios.get(&user_id) {
+                        let mut should_provide = false;
+                        if let Some(uni) = protocols.get("uniswap-v3") {
+                            let uv = uni.view_user(user_id);
+                            let position_count = uv
+                                .get("positions")
+                                .and_then(|p| p.as_array())
+                                .map(|a| a.len())
+                                .unwrap_or(0);
+                            should_provide = position_count == 0 && !did_provide_liquidity;
+                        }
+                        if should_provide {
+                            let strategy_result = execute_uniswap_strategy_logic(
+                                ctx,
+                                balances,
+                                &req_clone,
+                                &market_data_clone,
+                            );
+                            fallback_action = strategy_result.0;
+                            did_provide_liquidity = true;
+                            return strategy_result.1;
+                        }
+                    }
+                    vec![]
+                };
+                let _ = engine.tick(user_id, &mut planner)?;
+                action = fallback_action;
+            }
+        }
+
+        // If we have pending bundles from the high-level strategy path, execute them this tick
+        if !pending_bundles.is_empty() {
+            let mut dispatched = false;
+            let mut planner = |_ctx: EngineCtx,
+                               _protocols: &IndexMap<String, Box<dyn Protocol>>,
+                               _portfolios: &IndexMap<UserId, Balances>|
+             -> Vec<TxBundle> {
+                if dispatched {
+                    return Vec::new();
+                }
+                dispatched = true;
+                pending_bundles.clone()
+            };
+            let _ = engine.tick(user_id, &mut planner)?;
+        }
 
         // Calculate portfolio value using both protocol views and wallet balances
-        let current_token0_balance = engine.portfolios.get(&user_id).unwrap().get(TokenId(1));
-        let current_token1_balance = engine.portfolios.get(&user_id).unwrap().get(TokenId(6));
+        let current_token0_balance = engine.portfolios.get(&user_id).unwrap().get(token0_id);
+        let current_token1_balance = engine.portfolios.get(&user_id).unwrap().get(token1_id);
 
         // Calculate current portfolio value consistently in USD-e18
         let current_eth_price = market_data.current_price;
@@ -202,73 +342,89 @@ fn run_uniswap_backtest_sync(req: UniswapBacktestRequest) -> Result<UniswapBackt
             + (current_token1_balance as f64 / 1e18);
 
         // Get liquidity position value from protocol (already in USD-e18)
-        let (protocol_liquidity_val_e18, protocol_fees_e18, _utilization_bps, position_health_bps) =
-            if let Some(uniswap_protocol) = engine.protocols.get("uniswap-v3") {
-                let uniswap_user = uniswap_protocol.view_user(user_id);
-                let mut uniswap_market = uniswap_protocol.view_market();
+        let (
+            protocol_liquidity_val_e18,
+            protocol_fees_e18_raw,
+            _utilization_bps,
+            position_health_bps,
+        ) = if let Some(uniswap_protocol) = engine.protocols.get("uniswap-v3") {
+            let uniswap_user = uniswap_protocol.view_user(user_id);
+            let mut uniswap_market_for_valuation = uniswap_protocol.view_market();
 
-                // Debug: check if positions exist and their details
-                let position_count = uniswap_user
-                    .get("positions")
-                    .and_then(|p| p.as_array())
-                    .map(|a| a.len())
-                    .unwrap_or(0);
+            // Debug: check if positions exist and their details
+            let position_count = uniswap_user
+                .get("positions")
+                .and_then(|p| p.as_array())
+                .map(|a| a.len())
+                .unwrap_or(0);
 
-                if position_count > 0 {
-                    if let Some(positions) =
-                        uniswap_user.get("positions").and_then(|p| p.as_array())
-                    {
-                        if let Some(pos) = positions.get(0) {
-                            let liquidity =
-                                pos.get("liquidity").and_then(|l| l.as_str()).unwrap_or("0");
-                            let tick_lower =
-                                pos.get("tick_lower").and_then(|t| t.as_i64()).unwrap_or(0);
-                            let tick_upper =
-                                pos.get("tick_upper").and_then(|t| t.as_i64()).unwrap_or(0);
-                            eprintln!(
-                                "Step {}: pos[0] liq={}, ticks={}..{}",
-                                step, liquidity, tick_lower, tick_upper
-                            );
-                        }
+            if position_count > 0 {
+                if let Some(positions) = uniswap_user.get("positions").and_then(|p| p.as_array()) {
+                    if let Some(pos) = positions.get(0) {
+                        let liquidity =
+                            pos.get("liquidity").and_then(|l| l.as_str()).unwrap_or("0");
+                        let tick_lower =
+                            pos.get("tick_lower").and_then(|t| t.as_i64()).unwrap_or(0);
+                        let tick_upper =
+                            pos.get("tick_upper").and_then(|t| t.as_i64()).unwrap_or(0);
+                        tracing::debug!(
+                            "step {}: pos[0] liq={}, ticks={}..{}",
+                            step,
+                            liquidity,
+                            tick_lower,
+                            tick_upper
+                        );
                     }
                 }
+            }
 
-                // Override sqrt_price_x96 to use current market price from market_data
-                // This is for mark-to-market valuation independent of pool state
-                let spx96_now = encode_sqrt_price_x96_from_human_price(current_eth_price, 18, 6);
+            // Override sqrt_price_x96 to use current market price from market_data
+            // This is for mark-to-market valuation independent of pool state
+            let spx96_now = encode_sqrt_price_x96_from_human_price(current_eth_price, 18, 6);
 
-                if let Some(market_obj) = uniswap_market.as_object_mut() {
-                    market_obj.insert(
-                        "sqrt_price_x96".to_string(),
-                        serde_json::Value::String(spx96_now.to_string()),
-                    );
-                }
-
-                // Debug: check sqrt_price_x96
-                if let Some(sqrt_price) = uniswap_market.get("sqrt_price_x96") {
-                    eprintln!(
-                        "Step {}: sqrtP {} (overridden to match ${:.2})",
-                        step, sqrt_price, current_eth_price
-                    );
-                }
-
-                let result = compute_uniswap_values_from_views(&uniswap_user, &uniswap_market);
-                eprintln!(
-                    "Step {}: protocol_liquidity_val_e18: {}, protocol_fees_e18: {}",
-                    step, result.0, result.1
+            if let Some(market_obj) = uniswap_market_for_valuation.as_object_mut() {
+                market_obj.insert(
+                    "sqrt_price_x96".to_string(),
+                    serde_json::Value::String(spx96_now.to_string()),
                 );
-                result
-            } else {
-                (0, 0, 0, 1_000_000)
-            };
+            }
+
+            // Debug: check sqrt_price_x96
+            if let Some(sqrt_price) = uniswap_market_for_valuation.get("sqrt_price_x96") {
+                tracing::debug!(
+                    "step {}: sqrtP {} (valuation override for ${:.2})",
+                    step,
+                    sqrt_price,
+                    current_eth_price
+                );
+            }
+
+            let result =
+                compute_uniswap_values_from_views(&uniswap_user, &uniswap_market_for_valuation);
+            tracing::debug!("step {}: liq_e18={}, fees_e18={}", step, result.0, result.1);
+            result
+        } else {
+            (0, 0, 0, 1_000_000)
+        };
+
+        // Apply v4-hook valuation shim: scale fees by dynamic fee factor
+        let protocol_fees_e18 = ((protocol_fees_e18_raw as f64) * fee_scale) as u128;
 
         // Convert wallet to e18 and sum with protocol value
         let wallet_usd_e18 = usd_to_e18(wallet_usd_f);
-        let total_usd_e18 = wallet_usd_e18.saturating_add(protocol_liquidity_val_e18);
+        let total_usd_e18 = wallet_usd_e18
+            .saturating_add(protocol_liquidity_val_e18)
+            .saturating_add(protocol_fees_e18);
 
         // Debug output
-        eprintln!("Step {}: wallet_usd_f: ${:.2}, wallet_usd_e18: {}, protocol_liquidity_val_e18: {}, total_usd_e18: {}", 
-                 step, wallet_usd_f, wallet_usd_e18, protocol_liquidity_val_e18, total_usd_e18);
+        tracing::debug!(
+            "step {}: wallet=${:.2}, wallet_e18={}, liq_e18={}, total_e18={}",
+            step,
+            wallet_usd_f,
+            wallet_usd_e18,
+            protocol_liquidity_val_e18,
+            total_usd_e18
+        );
 
         // For display, convert back to USD f64
         let portfolio_value_usd = e18_to_usd(total_usd_e18);
@@ -296,16 +452,18 @@ fn run_uniswap_backtest_sync(req: UniswapBacktestRequest) -> Result<UniswapBackt
 
         // Debug output for first few steps
         if step < 3 {
-            println!(
-                "Step {}: ETH_price=${:.2}, HODL=${:.2}, portfolio=${:.2}, IL=${:.2} ({:.2}%)",
-                step, current_eth_price, hodl_value_usd, portfolio_value_usd, il_usd, il_percentage
-            );
-            println!(
-                "  Initial: {}ETH + {}USDC, Current balances: {}ETH + {}USDC",
-                initial_token0_balance as f64 / 1e18,
-                initial_token1_balance as f64 / 1e18,
-                current_token0_balance as f64 / 1e18,
-                current_token1_balance as f64 / 1e18
+            tracing::debug!(
+                step,
+                eth_price = current_eth_price,
+                hodl = hodl_value_usd,
+                portfolio = portfolio_value_usd,
+                il = il_usd,
+                il_pct = il_percentage,
+                init_eth = initial_token0_balance as f64 / 1e18,
+                init_usdc = initial_token1_balance as f64 / 1e18,
+                cur_eth = current_token0_balance as f64 / 1e18,
+                cur_usdc = current_token1_balance as f64 / 1e18,
+                "valuation snapshot"
             );
         }
 
@@ -319,12 +477,20 @@ fn run_uniswap_backtest_sync(req: UniswapBacktestRequest) -> Result<UniswapBackt
             action,
             portfolio_value_usd,
             fees_earned: fees_earned_usd,
-            gas_cost: 10.0, // Estimated gas cost per transaction
+            gas_cost: {
+                let gas_per_tx = req
+                    .simulation
+                    .as_ref()
+                    .map(|s| s.gas_usd_per_tx)
+                    .unwrap_or(0.0);
+                gas_per_tx * (pending_bundles.len() as f64)
+            },
             il_percentage,
             position_delta: position_delta_usd,
         });
 
         // Record snapshot
+        let hook_fee_bps_applied = base_fee_bps * fee_scale;
         snapshots.push(UniswapSnapshot {
             ts: current_time,
             engine_step: step,
@@ -336,11 +502,13 @@ fn run_uniswap_backtest_sync(req: UniswapBacktestRequest) -> Result<UniswapBackt
             fees_earned_usd,
             impermanent_loss_usd: il_usd,
             total_pnl_usd: portfolio_value_usd - hodl_value_usd, // PnL vs HODL strategy
+            hook_fee_bps_applied,
+            hook_events: std::mem::take(&mut last_hook_events),
         });
     }
 
     // 5) Create summary from risk accumulator following AAVE pattern
-    let time_step_seconds = (req.end_ts - req.start_ts) / req.steps;
+    let time_step_seconds = time_step; // use the exact step used in the loop
     let summary = create_uniswap_summary_from_risk_accumulator(
         risk_accumulator,
         time_step_seconds,
@@ -433,16 +601,15 @@ fn create_market_data_provider(config: MarketDataConfig) -> Result<Box<dyn Marke
             // - Fetches mint/burn liquidity events
             // - Calculates real price movements and volume
             // - Uses actual tick data and liquidity distribution
-            println!("⚠️  Subgraph provider not yet implemented, using mock data");
-            println!("   🌐 Subgraph URL: {}", subgraph_url);
-            println!("   🏊 Pool Address: {}", pool_address);
-            println!("   📊 This will provide real historical Uniswap V3 data");
+            tracing::warn!("subgraph provider not yet implemented; using mock data");
+            tracing::info!(%subgraph_url, %pool_address);
             Ok(Box::new(MockSubgraphProvider::new(
                 MarketDataConfig::Mock {
                     base_price: 3000.0,
                     volatility: 0.02,
                     volume_pattern: "realistic".to_string(),
                     liquidity_depth: 50_000_000.0,
+                    seed: Some(0),
                 },
             )))
         }
@@ -453,15 +620,15 @@ fn create_market_data_provider(config: MarketDataConfig) -> Result<Box<dyn Marke
             // - Fetches real ETH prices from Chainlink, CoinGecko, or DEX aggregators
             // - Simulates realistic liquidity and volume based on price movements
             // - Combines real price action with modeled market microstructure
-            println!("⚠️  Hybrid provider not yet implemented, using mock data");
-            println!("   📈 Price feed: {}", real_price_feed);
-            println!("   🔗 This will use real price data with simulated liquidity");
+            tracing::warn!("hybrid provider not yet implemented; using mock data");
+            tracing::info!(%real_price_feed, "using real price data with simulated liquidity");
             Ok(Box::new(MockSubgraphProvider::new(
                 MarketDataConfig::Mock {
                     base_price: 3000.0,
                     volatility: 0.02,
                     volume_pattern: "realistic".to_string(),
                     liquidity_depth: 50_000_000.0,
+                    seed: Some(0),
                 },
             )))
         }
@@ -583,9 +750,8 @@ fn calculate_performance_metrics(
         let annualization_factor = steps_per_year.sqrt();
         volatility_per_step * annualization_factor
     } else {
-        // For ultra-short runs, just show the per-step volatility scaled to daily
-        let steps_per_day = (24.0 * 3600.0) / time_step_seconds as f64;
-        volatility_per_step * steps_per_day.sqrt()
+        // For ultra-short runs, avoid explosive annualization
+        volatility_per_step
     };
 
     // Calculate total return
@@ -601,9 +767,6 @@ fn calculate_performance_metrics(
     let simulation_days = (total_steps * time_step_seconds) as f64 / (24.0 * 3600.0);
     let apy = if simulation_days >= 1.0 && initial_value > 0.0 {
         ((final_value / initial_value).powf(365.25 / simulation_days) - 1.0) * 100.0
-    } else if initial_value > 0.0 {
-        // For ultra-short runs, show the extrapolated (but noisy) annualized return
-        ((final_value / initial_value).powf(365.25 / simulation_days) - 1.0) * 100.0
     } else {
         0.0
     };
@@ -616,7 +779,7 @@ fn calculate_performance_metrics(
         let vol_annual = volatility_per_step * steps_per_year.sqrt();
         mean_annual / vol_annual
     } else if volatility_per_step > 0.0 {
-        // For ultra-short runs: use per-step ratio (no explosive annualization)
+        // For ultra-short runs: per-step ratio only
         mean_return / volatility_per_step
     } else {
         0.0
@@ -638,7 +801,7 @@ fn calculate_performance_metrics(
         let mean_annual = mean_return * steps_per_year;
         mean_annual / downside_volatility
     } else if downside_volatility > 0.0 {
-        // For ultra-short runs: use per-step ratio
+        // For ultra-short runs: per-step ratio only
         mean_return / downside_volatility
     } else {
         0.0
@@ -722,7 +885,7 @@ fn create_uniswap_summary_from_risk_accumulator(
     };
 
     // Calculate consistent APR/APY with same logic as performance_metrics
-    let apr_percentage = if initial_value_usd > 0.0 {
+    let apr_percentage = if initial_value_usd > 0.0 && simulation_days >= 1.0 {
         ((final_value_usd / initial_value_usd).powf(365.25 / simulation_days) - 1.0) * 100.0
     } else {
         0.0

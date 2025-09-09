@@ -234,6 +234,10 @@ pub struct UniswapBacktestRequest {
 
     /// Market data source configuration
     pub market_data_config: MarketDataConfig,
+
+    /// Optional simulation config (gas, knobs)
+    #[serde(default)]
+    pub simulation: Option<SimulationConfig>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -298,6 +302,8 @@ pub enum MarketDataConfig {
         volatility: f64,
         volume_pattern: String, // "random", "trending", "cyclical"
         liquidity_depth: f64,
+        #[serde(default)]
+        seed: Option<u64>,
     },
     /// Subgraph data (future implementation)
     Subgraph {
@@ -349,6 +355,11 @@ pub struct UniswapSnapshot {
     pub fees_earned_usd: f64,
     pub impermanent_loss_usd: f64,
     pub total_pnl_usd: f64,
+    // v4-hook valuation shim observability
+    #[serde(default)]
+    pub hook_fee_bps_applied: f64,
+    #[serde(default)]
+    pub hook_events: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -464,4 +475,9 @@ pub struct HookPerformanceData {
     pub hook_gas_costs: f64,
     pub hook_efficiency_ratio: f64,
     pub hook_success_rate: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SimulationConfig {
+    pub gas_usd_per_tx: f64,
 }

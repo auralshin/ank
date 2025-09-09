@@ -8,14 +8,14 @@ mod prices;
 mod registry;
 mod strategy;
 mod types;
-mod uniswap_backtest; // Use comprehensive version
+mod uniswap_backtest;
 mod uniswap_strategy;
 
 use crate::backtest::run_backtest;
 use crate::types::{
     ApiError, BacktestRequest, BacktestResponse, UniswapBacktestRequest, UniswapBacktestResponse,
 };
-use crate::uniswap_backtest::run_uniswap_backtest; // Use comprehensive version
+use crate::uniswap_backtest::run_uniswap_backtest;
 
 #[tokio::main]
 async fn main() {

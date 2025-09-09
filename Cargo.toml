@@ -9,7 +9,6 @@ members = [
   "core/replay",
   "core/math",
   "core/engine",
-  "strategy/sdk",
   "protocols/aave-v3",
   "protocols/uniswap-v3",
   "protocols/pendle",

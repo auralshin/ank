@@ -1,5 +1,5 @@
 use anyhow::Result;
-use rand::{thread_rng, Rng};
+use rand::{rngs::StdRng, Rng, SeedableRng};
 use std::f64::consts::PI;
 
 use crate::types::*;
@@ -11,6 +11,7 @@ pub struct MockSubgraphProvider {
     base_price: f64,
     current_step: u64,
     price_history: Vec<f64>,
+    rng: StdRng,
 }
 
 impl MockSubgraphProvider {
@@ -21,11 +22,17 @@ impl MockSubgraphProvider {
             _ => 1800.0,
         };
 
+        let seed = match &config {
+            MarketDataConfig::Mock { seed, .. } => seed.unwrap_or(0),
+            _ => 0,
+        };
+
         Self {
             config,
             base_price,
             current_step: 0,
             price_history: vec![base_price],
+            rng: StdRng::seed_from_u64(seed),
         }
     }
 
@@ -43,28 +50,34 @@ impl MockSubgraphProvider {
                 volatility,
                 volume_pattern,
                 liquidity_depth,
+                seed: _,
             } => {
-                let current_price =
-                    self.generate_price_movement(*base_price, *volatility, volume_pattern);
-                let previous_price = self.price_history.last().copied().unwrap_or(*base_price);
+                // Copy out to end immutable borrow of self before &mut calls
+                let bp = *base_price;
+                let vol = *volatility;
+                let vol_pat = volume_pattern.clone();
+                let liq = *liquidity_depth;
+
+                let current_price = self.generate_price_movement(bp, vol, &vol_pat);
+                let previous_price = self.price_history.last().copied().unwrap_or(bp);
 
                 self.price_history.push(current_price);
                 if self.price_history.len() > 1000 {
                     self.price_history.remove(0); // Keep last 1000 prices
                 }
 
-                let volume_24h = self.generate_volume(volume_pattern, timestamp);
+                let volume_24h = self.generate_volume(&vol_pat, timestamp);
                 let calculated_volatility = self.calculate_volatility();
 
                 Ok(MarketData {
                     timestamp,
                     current_price,
                     previous_price,
-                    oracle_price: current_price * (1.0 + thread_rng().gen_range(-0.001..0.001)), // Small oracle deviation
+                    oracle_price: current_price * (1.0 + self.rng.gen_range(-0.001..0.001)), // Small oracle deviation
                     volume_24h,
-                    liquidity_usd: *liquidity_depth * (1.0 + thread_rng().gen_range(-0.1..0.1)),
+                    liquidity_usd: liq * (1.0 + self.rng.gen_range(-0.1..0.1)),
                     volatility: calculated_volatility,
-                    price_impact_bps: self.calculate_price_impact(volume_24h, *liquidity_depth),
+                    price_impact_bps: self.calculate_price_impact(volume_24h, liq),
 
                     // User-specific data (from provided user_data or defaults)
                     user_lp_balance: user_data.as_ref().map(|u| u.lp_balance).unwrap_or(0),
@@ -107,8 +120,8 @@ impl MockSubgraphProvider {
         }
     }
 
-    fn generate_price_movement(&self, base_price: f64, volatility: f64, pattern: &str) -> f64 {
-        let mut rng = thread_rng();
+    fn generate_price_movement(&mut self, base_price: f64, volatility: f64, pattern: &str) -> f64 {
+        let rng = &mut self.rng;
 
         match pattern {
             "random" => {
@@ -143,8 +156,8 @@ impl MockSubgraphProvider {
         }
     }
 
-    fn generate_volume(&self, pattern: &str, timestamp: u64) -> f64 {
-        let mut rng = thread_rng();
+    fn generate_volume(&mut self, pattern: &str, timestamp: u64) -> f64 {
+        let rng = &mut self.rng;
         let base_volume = 1_000_000.0; // 1M USD base daily volume
 
         match pattern {
@@ -235,8 +248,8 @@ impl MockSubgraphProvider {
             current_price,
             previous_price,
             oracle_price: current_price,
-            volume_24h: 5_000_000.0 + thread_rng().gen_range(-1_000_000.0..1_000_000.0),
-            liquidity_usd: 50_000_000.0 + thread_rng().gen_range(-5_000_000.0..5_000_000.0),
+            volume_24h: 5_000_000.0 + self.rng.gen_range(-1_000_000.0..1_000_000.0),
+            liquidity_usd: 50_000_000.0 + self.rng.gen_range(-5_000_000.0..5_000_000.0),
             volatility: 0.03,
             price_impact_bps: 15,
 
