@@ -64,8 +64,8 @@ pub fn build_registry() -> IndexMap<String, Box<dyn Protocol>> {
               "token1": 6,
               "amount0": "100000000000000000000",
               "amount1": "180000000000000000000"
-                          "amount0": "100000000000000000000",
-                          "amount1": "180000000000000000000"
+            }),
+        )
         .expect("bootstrap Uniswap liquidity");
 
     r.insert("uniswap-v3".into(), Box::new(univ3));

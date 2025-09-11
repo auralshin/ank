@@ -3,16 +3,15 @@ import os
 # Directories to include
 INCLUDE_DIRS = [
     "core",
-    "apps",
-    "protocols",
-    "strategy"
+    # "protocols",
+    # "apps"
 ]
 
 # File extensions to include
-INCLUDE_EXTS = {".json", ".rs", ".yaml"}
+INCLUDE_EXTS = {".json", ".rs", ".toml"}
 
 # Output file
-OUTPUT_FILE = "all_code.txt"
+OUTPUT_FILE = "all_core_full.txt"
 
 def should_include_file(path):
     _, ext = os.path.splitext(path)

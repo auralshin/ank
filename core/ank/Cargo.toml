@@ -1,0 +1,45 @@
+[package]
+name = "ank"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Unified re-export of the ank core crates"
+repository = "https://github.com/auralshin/ank"
+readme = "../../README.md"
+
+[dependencies]
+ank-accounting = { version = "0.1.0" }
+ank-protocol  = { version = "0.1.0" }
+ank-math      = { version = "0.1.0" }
+ank-common    = { version = "0.1.0" }
+ank-oracle    = { version = "0.1.0" }
+ank-exec      = { version = "0.1.0" }
+ank-risk      = { version = "0.1.0" }
+ank-replay    = { version = "0.1.0" }
+ank-engine    = { version = "0.1.0" }
+ank-agents    = { version = "0.1.0" }
+ank-opt       = { version = "0.1.0" }
+
+[features]
+default = []
+# pass-through features so consumers can enable them at the top-level
+ts-bindings = [
+  "ank-accounting/ts-bindings",
+  "ank-protocol/ts-bindings",
+  "ank-math/ts-bindings",
+  "ank-common/ts-bindings",
+  "ank-oracle/ts-bindings",
+  "ank-exec/ts-bindings",
+  "ank-risk/ts-bindings",
+  "ank-replay/ts-bindings",
+  "ank-engine/ts-bindings",
+  "ank-agents/ts-bindings",
+  "ank-opt/ts-bindings",
+]
+fees = [
+  "ank-engine/fees",
+]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]

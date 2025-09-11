@@ -16,3 +16,4 @@ ts-rs = { workspace = true, optional = true }
 
 [features]
 ts-bindings = ["dep:ts-rs"]
+fees = []

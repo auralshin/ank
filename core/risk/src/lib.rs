@@ -1,24 +1,56 @@
+#![cfg_attr(docsrs, feature(doc_cfg))]
+#![warn(missing_docs)]
+//! Risk accumulation, summaries, and protocol-specific valuation helpers.
+//!
+//! This module provides two complementary trackers:
+//!
+//! - [`RiskAccumulator`] — tick-level metrics in **e18 units** (engine-native).
+//! - [`RiskAccumulatorUsd`] — day-bucketed metrics in **USD (f64)** for
+//    human-scale analytics.
+//!
+//! It also includes helpers to derive values from protocol views:
+//! - [`compute_aave_values_from_views`]
+//! - [`compute_uniswap_values_from_views`]
+//!
+//! ## Conventions
+//! - Amounts denominated in on-chain “wei style” use **e18 scaling**.
+//! - Annualization assumes 365 days and, for tick-level stats, infers an
+//!   effective ticks-per-year when timestamps are present.
+
 use ank_common::num_str::{I128S, U128S, U64S};
 use ank_math::{liquidity_math, tick_math, wad_mul, Q96};
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "ts-bindings")]
 use ts_rs::TS;
 
+/// Floating-point WAD scale (`1e18`) for conversions.
 const WAD_F64: f64 = 1e18;
+/// Default ticks per year when timestamps are absent (1s ticks × 365d).
 const TICKS_PER_YEAR: f64 = 31_536_000.0; // assume 1s per tick (365d)
+/// Seconds per day.
 const SECS_PER_DAY: u64 = 86_400;
+/// Days per (civil) year used for annualization.
 const DAYS_PER_YEAR: f64 = 365.0;
 
+/// Tick-level accumulator of portfolio risk metrics in **e18** space.
+///
+/// Call [`RiskAccumulator::update`] once per tick with current net equity and
+/// health factor (in bps). When the backtest/ABM run ends, call
+/// [`RiskAccumulator::finalize`] to obtain a summary snapshot.
 #[derive(Default, Clone, Debug, Serialize, Deserialize)]
 pub struct RiskAccumulator {
-    // ticks observed (calls to update)
+    /// Number of `update` observations (ticks).
     pub n: u64,
+    /// Minimum observed health factor (bps).
     pub min_hf_bps: u64,
+    /// Maximum observed health factor (bps).
     pub max_hf_bps: u64,
+    /// Maximum drawdown in e18 units, tracked over the run.
     pub max_drawdown_e18: u128,
 
     // drawdown state
     running_peak_e18: u128,
+    /// Last computed drawdown in e18 units.
     pub last_drawdown_e18: u128,
 
     // equity series state (for returns)
@@ -46,47 +78,83 @@ pub struct RiskAccumulator {
 // ------------------------------
 // JSON/TS-FACING SUMMARY (newtypes)
 // ------------------------------
+
+/// Compact summary produced by [`RiskAccumulator::finalize`].
+///
+/// Numeric identifiers and e18 amounts are wrapped in string-serialized
+/// types (`U64S`, `U128S`, `I128S`) so JSON/TS never lose precision.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-bindings", derive(TS))]
 #[cfg_attr(feature = "ts-bindings", ts(export))]
 pub struct RiskSummary {
+    /// Number of ticks observed.
     pub ticks: U64S,
+    /// Minimum observed health factor (bps).
     pub min_hf_bps: U64S,
+    /// Maximum observed health factor (bps).
     pub max_hf_bps: U64S,
+    /// Max drawdown in e18.
     pub max_drawdown_e18: U128S,
 
+    /// Annualized volatility (from per-tick simple returns).
     pub vol_annual: f64,
+    /// Annualized Sharpe ratio (rf = 0).
     pub sharpe: f64,
+    /// Annualized Sortino ratio (rf = 0).
     pub sortino: f64,
 
+    /// Terminal net equity (e18).
     pub terminal_net_e18: U128S,
+    /// Initial net equity (e18).
     pub initial_net_e18: U128S,
+    /// Total PnL over the run (e18, signed).
     pub total_pnl_e18: I128S,
 
+    /// Total return (terminal / initial − 1).
     pub total_return: f64,
+    /// Time-based APR (linearized).
     pub apr: f64,
+    /// Time-based APY (compounded).
     pub apy: f64,
 
+    /// Number of up ticks.
     pub wins: U64S,
+    /// Number of down ticks.
     pub losses: U64S,
+    /// `wins / (wins + losses)`.
     pub win_rate: f64,
 }
 
+/// One-tick snapshot of wallet/health state (all e18 except `*_bps`).
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-bindings", derive(TS))]
 #[cfg_attr(feature = "ts-bindings", ts(export))]
 pub struct RiskSnapshot {
+    /// Timestamp for this snapshot (seconds or ms; ms are auto-normalized).
     pub ts: u64,
+    /// Total wallet value in e18 (sum of assets).
     pub wallet_value_e18: u128,
+    /// Collateral/deposits value in e18.
     pub deposit_value_e18: u128,
+    /// Debt value in e18.
     pub debt_value_e18: u128,
+    /// Net equity in e18.
     pub net_value_e18: u128,
+    /// Loan-to-value in bps.
     pub ltv_bps: u64,
+    /// Health factor in bps (higher is safer).
     pub hf_bps: u64,
 }
 
 impl RiskAccumulator {
-    /// Update with current net value (e18) and HF (bp). Returns current drawdown (e18).
+    /// Update the accumulator with the current **net value (e18)** and **HF (bps)**.
+    ///
+    /// Timestamps may be in seconds or milliseconds; milliseconds are converted
+    /// to seconds automatically for horizon/annualization.
+    ///
+    /// Returns the **current drawdown** in e18 after the update.
+    #[inline]
+    #[must_use]
     pub fn update(&mut self, ts: u64, net_value_e18: u128, hf_bps: u64) -> u128 {
         let ts_sec: u64 = if ts > 100_000_000_000 { ts / 1000 } else { ts };
         self.n += 1;
@@ -158,6 +226,12 @@ impl RiskAccumulator {
         dd
     }
 
+    /// Finalize and produce a [`RiskSummary`].
+    ///
+    /// If timestamps were observed, annualization uses the actual horizon;
+    /// otherwise, it falls back to `TICKS_PER_YEAR`.
+    #[inline]
+    #[must_use]
     pub fn finalize(&self) -> RiskSummary {
         // Per-tick stdev
         let stdev_per_tick = if self.ret_n > 1 {
@@ -257,42 +331,70 @@ impl RiskAccumulator {
     }
 }
 
+/// Human-scale (USD, f64) summary of risk over day buckets.
+///
+/// Produced by [`RiskAccumulatorUsd::finalize`].
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 #[cfg_attr(feature = "ts-bindings", derive(TS))]
 #[cfg_attr(feature = "ts-bindings", ts(export))]
 pub struct RiskSummaryUsd {
+    /// Number of distinct days observed.
     pub days: u64,
+    /// Number of ticks observed.
     pub ticks: u64,
+    /// Minimum observed health factor (bps).
     pub min_hf_bps: u64,
+    /// Maximum observed health factor (bps).
     pub max_hf_bps: u64,
 
-    pub max_drawdown_usd: f64, // on per-tick USD series (human scale)
-    pub vol_annual: f64,       // annualized stdev of daily returns
-    pub sharpe: f64,           // daily → annualized (rf=0)
-    pub sortino: f64,          // daily → annualized (rf=0)
+    /// Maximum drawdown on the **USD** series.
+    pub max_drawdown_usd: f64,
+    /// Annualized volatility from **daily log returns**.
+    pub vol_annual: f64,
+    /// Annualized Sharpe (rf = 0) from daily log returns.
+    pub sharpe: f64,
+    /// Annualized Sortino (rf = 0) from daily log returns.
+    pub sortino: f64,
 
+    /// Initial USD equity.
     pub initial_net_usd: f64,
+    /// Terminal USD equity.
     pub terminal_net_usd: f64,
+    /// Terminal − Initial (USD).
     pub total_pnl_usd: f64,
-    pub total_return: f64, // (terminal/initial - 1)
-    pub apr: f64,          // simple annualized return
-    pub apy: f64,          // compounded annualized
+    /// Total return (terminal/initial − 1).
+    pub total_return: f64,
+    /// APR (linearized, time-based).
+    pub apr: f64,
+    /// APY (compounded, time-based).
+    pub apy: f64,
 
-    pub wins: u64,   // #days with positive daily return
-    pub losses: u64, // #days with negative daily return
+    /// #days with positive daily return.
+    pub wins: u64,
+    /// #days with negative daily return.
+    pub losses: u64,
+    /// `wins / (wins + losses)`.
     pub win_rate: f64,
 }
 
+/// Day-bucketed risk accumulator in **USD (f64)**.
+///
+/// Feed it tick-level net equity (e18) each call; it will maintain a rolling
+/// USD value, track drawdown, and close out daily bars.
 #[derive(Default, Clone, Debug, Serialize, Deserialize)]
 pub struct RiskAccumulatorUsd {
     // tick-level
     ticks: u64,
+    /// Minimum observed health factor (bps).
     pub min_hf_bps: u64,
+    /// Maximum observed health factor (bps).
     pub max_hf_bps: u64,
 
     // per-tick USD series for drawdown
     peak_usd: f64,
+    /// Last computed drawdown in USD.
     pub last_drawdown_usd: f64,
+    /// Maximum drawdown in USD.
     pub max_drawdown_usd: f64,
 
     // daily bucketing
@@ -313,6 +415,11 @@ pub struct RiskAccumulatorUsd {
 }
 
 impl RiskAccumulatorUsd {
+    /// Ingest a tick at `ts` with current net value (e18) and HF (bps).
+    ///
+    /// Returns the **current USD drawdown** after the update.
+    #[inline]
+    #[must_use]
     pub fn update(&mut self, ts: u64, net_value_e18: u128, hf_bps: u64) -> f64 {
         let ts_sec: u64 = if ts > 100_000_000_000 { ts / 1000 } else { ts };
         let usd = (net_value_e18 as f64) / WAD_F64;
@@ -388,6 +495,12 @@ impl RiskAccumulatorUsd {
         self.daily_closes.push((day_key, close_usd));
     }
 
+    /// Finalize and produce a daily (USD) [`RiskSummaryUsd`].
+    ///
+    /// Uses **daily log returns** for volatility and Sharpe/Sortino, and a
+    /// timestamp-based horizon for APR/APY when available.
+    #[inline]
+    #[must_use]
     pub fn finalize(mut self) -> RiskSummaryUsd {
         // finalize last open day
         if let Some(d) = self.cur_day {
@@ -476,6 +589,8 @@ impl RiskAccumulatorUsd {
 }
 
 // helpers for USD/daily stats
+
+#[inline]
 fn mean_std(xs: &[f64]) -> (f64, f64) {
     let n = xs.len();
     if n == 0 {
@@ -488,6 +603,8 @@ fn mean_std(xs: &[f64]) -> (f64, f64) {
     let var = xs.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / (n as f64 - 1.0);
     (mean, var.sqrt())
 }
+
+#[inline]
 fn std_downside(xs: &[f64]) -> f64 {
     let downs: Vec<f64> = xs.iter().copied().filter(|r| *r < 0.0).collect();
     if downs.len() < 2 {
@@ -498,6 +615,17 @@ fn std_downside(xs: &[f64]) -> f64 {
     var.sqrt()
 }
 
+/// Compute Aave-style valuation metrics from protocol views.
+///
+/// Returns `(deposit_value_e18, debt_value_e18, ltv_bps, hf_bps)`.
+///
+/// ### Expected view shapes
+/// - `aave_market["reserves"][symbol]` contains:
+///   - `"price_e18"` (string or number)
+///   - `"liq_threshold_bps"` (number)
+/// - `aave_user["deposits"][symbol]` and `["debts"][symbol]` are amounts (string/number).
+#[inline]
+#[must_use]
 pub fn compute_aave_values_from_views(
     aave_user: &serde_json::Value,
     aave_mkt: &serde_json::Value,
@@ -564,7 +692,20 @@ pub fn compute_aave_values_from_views(
     (dep_val, debt_val, ltv_bps, hf_bps)
 }
 
-/// Returns (total_liquidity_value_e18, fees_earned_e18, utilization_bps, position_health_bps)
+/// Compute Uniswap V3-style valuation metrics from views.
+///
+/// Returns `(total_liquidity_value_e18, fees_earned_e18, utilization_bps, position_health_bps)`.
+///
+/// ### Expected view shapes
+/// - `uniswap_market`:
+///   - `"sqrt_price_x96"` (string),
+///   - optionally `"token0_price_e18"`, `"token1_price_e18"` overrides.
+/// - `uniswap_user["positions"]` is an array of:
+///   - `tick_lower` / `tick_upper` (i32),
+///   - `liquidity` (string),
+///   - `fees_owed_0` / `fees_owed_1` (string).
+#[inline]
+#[must_use]
 pub fn compute_uniswap_values_from_views(
     uniswap_user: &serde_json::Value,
     uniswap_market: &serde_json::Value,

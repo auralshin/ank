@@ -1,13 +1,13 @@
-use anyhow::{anyhow, Result};
 use ank_accounting::{TokenId, UserId};
 use ank_engine::Engine;
 use ank_exec::Tx;
 use ank_protocol::Action;
 use ank_risk::compute_aave_values_from_views;
+use anyhow::{anyhow, Result};
 use serde_json::json;
 
-use crate::types::*;
 use super::Strategy;
+use crate::types::*;
 
 // Helper functions moved from backtest.rs
 fn aave_px_e18(engine: &Engine, aave_key: &str, token: u32) -> Option<u128> {
@@ -82,6 +82,7 @@ fn mk_tx(to: impl Into<String>, v: serde_json::Value) -> Tx {
     Tx {
         to: to.into(),
         action: act(v),
+        gas_limit: None,
     }
 }
 
@@ -162,8 +163,14 @@ impl Strategy for AaveSupplyBorrowOnceStrategy {
             if is_first_tick {
                 let aave = resolve_aave_id(aave_id);
                 return Ok(vec![
-                    mk_tx(aave.clone(), json!({"kind":"deposit","token": *collateral_token, "amount": deposit_units_e18})),
-                    mk_tx(aave, json!({"kind":"borrow","token": *borrow_token, "amount": borrow_units_e18})),
+                    mk_tx(
+                        aave.clone(),
+                        json!({"kind":"deposit","token": *collateral_token, "amount": deposit_units_e18}),
+                    ),
+                    mk_tx(
+                        aave,
+                        json!({"kind":"borrow","token": *borrow_token, "amount": borrow_units_e18}),
+                    ),
                 ]);
             }
         }
@@ -205,10 +212,7 @@ impl Strategy for LidoStakeWrapSupplyStrategy {
                         lido.clone(),
                         json!({"kind":"stake","amount": stake_units_e18}),
                     ),
-                    mk_tx(
-                        lido,
-                        json!({"kind":"wrap","amount": stake_units_e18}),
-                    ),
+                    mk_tx(lido, json!({"kind":"wrap","amount": stake_units_e18})),
                     mk_tx(
                         aave,
                         json!({"kind":"deposit","token": *wsteth_token, "amount": stake_units_e18}),
@@ -348,8 +352,7 @@ impl Strategy for AaveLeverageBandStrategy {
                                         }
                                         LeverageMode::ShortViaSwap => {
                                             // Withdraw collateral worth ~excess_val
-                                            let withdraw_coll_units =
-                                                div_up(excess_val, coll_px);
+                                            let withdraw_coll_units = div_up(excess_val, coll_px);
                                             if withdraw_coll_units > 0 {
                                                 txs.push(mk_tx(aave.clone(), json!({"kind":"withdraw","token": *collateral_token, "amount": withdraw_coll_units.to_string()})));
                                                 // The swap+repay operation will be handled in the main backtest loop

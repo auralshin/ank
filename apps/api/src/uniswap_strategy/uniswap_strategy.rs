@@ -1,35 +1,21 @@
-use ank_accounting::{TokenId, UserId};
+// Removed unused imports
 use ank_engine::Engine;
 use ank_exec::Tx;
 use ank_protocol::Action;
-use anyhow::{anyhow, Result};
+use anyhow::Result;
 use serde_json::json;
 
 use super::UniswapStrategy;
 use crate::types::*;
-use ank_math::tick_math;
-
-#[inline]
-fn tick_from_human_price(price_1_per_0_human: f64, dec0: u8, dec1: u8) -> i32 {
-    let exp = (dec1 as i32) - (dec0 as i32);
-    let price_raw = price_1_per_0_human * 10f64.powi(exp);
-    let sqrtp = price_raw.sqrt();
-    let q96 = (1u128 << 96) as f64;
-    let spx96 = (sqrtp * q96).floor() as u128;
-    tick_math::get_tick_at_sqrt_ratio(spx96).expect("tick_from_human_price")
-}
-
-#[inline]
-fn align_tick(tick: i32, spacing: i32) -> i32 {
-    let r = tick.rem_euclid(spacing);
-    tick - r
-}
+use crate::uniswap_backtest::{align_tick, tick_from_human_price};
+// Removed unused import
 
 // Helper functions for Uniswap operations
 fn mk_tx(to: impl Into<String>, v: serde_json::Value) -> Tx {
     Tx {
         to: to.into(),
         action: Action::Custom(v),
+        gas_limit: None,
     }
 }
 
@@ -43,8 +29,8 @@ fn calculate_optimal_tick_range(
     // More volatile pairs get wider ranges, higher capital efficiency gets tighter ranges
     let base_range = (volatility * 10000.0 / capital_efficiency) as i32;
     let tick_spacing = 60; // or take from req.pool_config.tick_spacing
-    let current_tick = super::tick_from_human_price(current_price, 18, 6);
-    let current_tick = super::align_tick(current_tick, tick_spacing);
+    let current_tick = tick_from_human_price(current_price, 18, 6);
+    let current_tick = align_tick(current_tick, tick_spacing);
     let lower_tick = current_tick - (base_range / tick_spacing) * tick_spacing;
     let upper_tick = current_tick + (base_range / tick_spacing) * tick_spacing;
 

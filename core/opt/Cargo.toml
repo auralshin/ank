@@ -1,0 +1,21 @@
+[package]
+name = "ank-opt"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Hyper-parameter optimization for ank (grid, random, GA, DE, successive halving)"
+repository = "https://github.com/auralshin/ank"
+readme = "../../README.md"
+
+[dependencies]
+anyhow    = { workspace = true }
+rand      = { workspace = true, features = ["std", "std_rng"] }
+indexmap  = { workspace = true }
+serde     = { workspace = true, optional = true, features = ["derive"] }
+serde_json= { workspace = true, optional = true }
+ts-rs     = { workspace = true, optional = true }
+
+[features]
+default      = ["serde"]
+serde        = ["dep:serde", "dep:serde_json"]
+ts-bindings  = ["dep:ts-rs"]

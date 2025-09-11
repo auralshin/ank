@@ -14,7 +14,6 @@ use ank_protocol::Action;
 use serde_json::json;
 use std::collections::HashSet;
 
-// ---------- Helpers ----------
 fn aave_px_e18(engine: &Engine, aave_key: &str, token: u32) -> Option<u128> {
     let p = engine.protocols.get(aave_key)?;
     let m = p.view_market();
@@ -230,6 +229,7 @@ fn mk_tx(to: impl Into<String>, v: serde_json::Value) -> Tx {
     Tx {
         to: to.into(),
         action: act(v),
+        gas_limit: None,
     }
 }
 fn mk_bundle(txs: Vec<Tx>) -> TxBundle {
@@ -344,6 +344,10 @@ pub fn run_backtest(req: BacktestRequest) -> Result<BacktestResponse> {
     // 4) Price feed for simulated/historical modes (Aave remains the sink)
     let feed = match &req.price_config {
         PriceConfig::Constant { .. } => None,
+        PriceConfig::Historical { .. } => {
+            println!("Using historical price data from MockPriceAPI");
+            Some(PriceFeed::new(&req.price_config)?)
+        }
         other => Some(PriceFeed::new(other)?),
     };
 
@@ -375,6 +379,9 @@ pub fn run_backtest(req: BacktestRequest) -> Result<BacktestResponse> {
 
         // Apply external prices if any (modules may accrue on tick)
         if let Some(f) = &feed {
+            if matches!(&req.price_config, PriceConfig::Historical { .. }) {
+                println!("Applying historical prices at timestamp: {}", ts);
+            }
             f.apply_at(&mut engine.protocols, *ts)?;
         }
 

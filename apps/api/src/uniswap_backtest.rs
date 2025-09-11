@@ -36,7 +36,11 @@ fn e18_to_usd(x: u128) -> f64 {
 
 // Correct price → sqrtPriceX96 conversion with decimals
 #[inline]
-fn encode_sqrt_price_x96_from_human_price(price_1_per_0_human: f64, dec0: u8, dec1: u8) -> u128 {
+pub fn encode_sqrt_price_x96_from_human_price(
+    price_1_per_0_human: f64,
+    dec0: u8,
+    dec1: u8,
+) -> u128 {
     // price_raw = P_h * 10^(dec1 - dec0)
     let exp = (dec1 as i32) - (dec0 as i32);
     let price_raw = price_1_per_0_human * 10f64.powi(exp);
@@ -46,14 +50,14 @@ fn encode_sqrt_price_x96_from_human_price(price_1_per_0_human: f64, dec0: u8, de
 }
 
 #[inline]
-fn tick_from_human_price(price_1_per_0_human: f64, dec0: u8, dec1: u8) -> i32 {
+pub fn tick_from_human_price(price_1_per_0_human: f64, dec0: u8, dec1: u8) -> i32 {
     let spx96 = encode_sqrt_price_x96_from_human_price(price_1_per_0_human, dec0, dec1);
     tick_math::get_tick_at_sqrt_ratio(spx96).expect("tick_from_human_price")
 }
 
 // floor-align to spacing even for negative ticks
 #[inline]
-fn align_tick(tick: i32, spacing: i32) -> i32 {
+pub fn align_tick(tick: i32, spacing: i32) -> i32 {
     let r = tick.rem_euclid(spacing);
     tick - r
 }
@@ -271,6 +275,7 @@ fn run_uniswap_backtest_sync(req: UniswapBacktestRequest) -> Result<UniswapBackt
                         txs: vec![Tx {
                             to: "uniswap-v3".to_string(),
                             action: Action::Custom(v),
+                            gas_limit: tx.gas_limit,
                         }],
                     });
                 }
@@ -565,6 +570,7 @@ fn execute_uniswap_strategy_logic(
                     "tick_upper": tick_upper,
                     "deadline": _ctx.ts + 3600
                 })),
+                gas_limit: Some(200_000),
             }],
         };
 
@@ -613,15 +619,12 @@ fn create_market_data_provider(config: MarketDataConfig) -> Result<Box<dyn Marke
                 },
             )))
         }
-        MarketDataConfig::Hybrid {
-            real_price_feed, ..
-        } => {
+        MarketDataConfig::Hybrid { .. } => {
             // TODO: Implement HybridDataProvider that:
             // - Fetches real ETH prices from Chainlink, CoinGecko, or DEX aggregators
             // - Simulates realistic liquidity and volume based on price movements
             // - Combines real price action with modeled market microstructure
             tracing::warn!("hybrid provider not yet implemented; using mock data");
-            tracing::info!(%real_price_feed, "using real price data with simulated liquidity");
             Ok(Box::new(MockSubgraphProvider::new(
                 MarketDataConfig::Mock {
                     base_price: 3000.0,

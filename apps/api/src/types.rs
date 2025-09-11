@@ -59,6 +59,14 @@ pub enum PriceConfig {
         /// anchor price when seeding candles
         start_price_e18: String,
     },
+    /// Use real historical price data from MockPriceAPI
+    Historical {
+        range: TsRange,
+        interval_secs: u64,
+        routes: Vec<PriceRoute>,
+        /// path to the data directory containing consolidated CSV files
+        data_dir: String,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -313,7 +321,6 @@ pub enum MarketDataConfig {
     },
     /// Combined mock + real data
     Hybrid {
-        real_price_feed: String,
         mock_liquidity: bool,
         volatility_multiplier: f64,
     },

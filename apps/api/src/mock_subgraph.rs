@@ -109,7 +109,6 @@ impl MockSubgraphProvider {
             }
 
             MarketDataConfig::Hybrid {
-                real_price_feed,
                 mock_liquidity,
                 volatility_multiplier,
             } => {

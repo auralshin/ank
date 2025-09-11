@@ -9,6 +9,7 @@ serde.workspace = true
 csv.workspace = true
 indexmap.workspace = true
 ank-accounting = { path = "../accounting" }
+ank-common = { path = "../common" }
 ts-rs = { workspace = true, optional = true }
 
 [features]
