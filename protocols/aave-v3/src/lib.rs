@@ -3,7 +3,8 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 use ank_accounting::{Timestamp, TokenId, UserId};
-use ank_math::{ray_div, ray_mul_sat as ray_mul, ray_pow, wad_div, wad_mul, RAY, WAD};
+use ank_common::U64S;
+use ank_math::{ray_div, ray_mul_sat as ray_mul, ray_pow, wad_div, wad_mul, RAY};
 use ank_protocol::{Action, Event, ExecOutcome, Protocol};
 
 #[cfg(feature = "ts-bindings")]
@@ -71,6 +72,7 @@ impl Reserve {
         wad_mul(units, self.cfg.price_e18)
     }
 
+    #[allow(dead_code)]
     fn value_to_units(&self, value_e18: u128) -> u128 {
         wad_div(value_e18, self.cfg.price_e18)
     }
@@ -582,6 +584,7 @@ impl Protocol for AaveV3 {
                             .get_mut(&t)
                             .ok_or_else(|| anyhow::anyhow!("unknown token"))?;
                         r.cfg.price_e18 = price_e18;
+                        out.gas_used = U64S(50_000); // Typical oracle price update gas cost
                         out.events.push(Event::Info(format!(
                             "set_price token={} price_e18={}",
                             token, price_e18
@@ -610,6 +613,7 @@ impl Protocol for AaveV3 {
                         }
 
                         out.delta.0.insert(t, -(amount as i128));
+                        out.gas_used = U64S(150_000); // Typical AAVE deposit gas cost
                         out.events.push(Event::Info(format!(
                             "deposit token={} amount={}",
                             token, amount
@@ -672,6 +676,7 @@ impl Protocol for AaveV3 {
 
                         // wallet delta
                         out.delta.0.insert(t_b, amount as i128);
+                        out.gas_used = U64S(200_000); // Typical AAVE borrow gas cost
                         out.events.push(Event::Info(format!(
                             "borrow token={} amount={}",
                             token, amount
@@ -715,6 +720,7 @@ impl Protocol for AaveV3 {
 
                         // take from wallet
                         out.delta.0.insert(t, -(pay_units as i128));
+                        out.gas_used = U64S(180_000); // Typical AAVE repay gas cost
                         out.events
                             .push(Event::Info(format!("repay {:?} {}", t.0, pay_units)));
                         Ok(out)
@@ -784,6 +790,7 @@ impl Protocol for AaveV3 {
                         }
 
                         out.delta.0.insert(t, amount as i128);
+                        out.gas_used = U64S(160_000); // Typical AAVE withdraw gas cost
                         out.events.push(Event::Info(format!(
                             "withdraw token={} amount={}",
                             token, amount
@@ -812,6 +819,7 @@ impl Protocol for AaveV3 {
                         // wallet deltas for liquidator (actor)
                         out.delta.0.insert(d_t, -(repaid_units as i128));
                         out.delta.0.insert(c_t, seized_to_liq as i128);
+                        out.gas_used = U64S(250_000); // Typical AAVE liquidate gas cost
 
                         out.events.push(Event::Info(format!(
                             "liquidate actor={} victim={} debt={} repay={} collateral={} seize={}",

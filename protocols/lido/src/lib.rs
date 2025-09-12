@@ -3,6 +3,7 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 use ank_accounting::{Timestamp, TokenId, UserId};
+use ank_common::U64S;
 use ank_math::{ray_div, ray_mul, RAY};
 use ank_protocol::{Action, Event, ExecOutcome, Protocol};
 use serde::de::{Deserializer, Error as DeError, Visitor};
@@ -99,6 +100,12 @@ pub enum LidoMsg {
         #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         shares: u128,
     },
+    #[serde(rename = "wrap")]
+    Wrap {
+        #[serde(deserialize_with = "de_u128_any")]
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
+        amount: u128,
+    },
 }
 
 fn de_u128_any<'de, D>(d: D) -> std::result::Result<u128, D::Error>
@@ -154,6 +161,7 @@ impl Protocol for Lido {
                         out.delta.0.insert(self.cfg.token_in, -(amount as i128));
                         let shares = self.st.mint_shares(user, amount);
                         out.delta.0.insert(self.cfg.token_out, shares as i128);
+                        out.gas_used = U64S(120_000); // Typical Lido stake gas cost
                         out.events.push(Event::Info(format!(
                             "stake amount={} -> shares={}",
                             amount, shares
@@ -164,9 +172,21 @@ impl Protocol for Lido {
                         // burn shares, return underlying
                         out.delta.0.insert(self.cfg.token_out, -(shares as i128));
                         out.delta.0.insert(self.cfg.token_in, amount as i128);
+                        out.gas_used = U64S(140_000); // Typical Lido unstake gas cost
                         out.events.push(Event::Info(format!(
                             "unstake shares={} -> amount={}",
                             shares, amount
+                        )));
+                    }
+                    LidoMsg::Wrap { amount } => {
+                        // For simplicity, wrap is 1:1 - this converts stETH to wstETH
+                        // In reality this would be based on exchange rate, but we'll keep it simple
+                        out.delta.0.insert(self.cfg.token_in, -(amount as i128));
+                        out.delta.0.insert(self.cfg.token_out, amount as i128);
+                        out.gas_used = U64S(80_000); // Typical Lido wrap gas cost
+                        out.events.push(Event::Info(format!(
+                            "wrap amount={}",
+                            amount
                         )));
                     }
                 }
@@ -203,6 +223,9 @@ impl Protocol for Lido {
             }
             LidoMsg::Unstake { shares } => {
                 let _ = self.st.burn_shares(0, shares)?;
+            }
+            LidoMsg::Wrap { .. } => {
+                // No-op for historical application of wrap
             }
         }
         Ok(())

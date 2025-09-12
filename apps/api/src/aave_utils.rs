@@ -1,0 +1,87 @@
+use ank_accounting::{TokenId, UserId};
+use ank_engine::Engine;
+use ank_exec::Tx;
+use ank_protocol::Action;
+use anyhow::{anyhow, Result};
+
+/// Get AAVE token price in e18 format
+pub fn aave_px_e18(engine: &Engine, aave_key: &str, token: u32) -> Option<u128> {
+    let p = engine.protocols.get(aave_key)?;
+    let m = p.view_market();
+    m.get("reserves")
+        .and_then(|r| r.get(&token.to_string()))
+        .and_then(|rv| rv.get("price_e18"))
+        .and_then(|v| v.as_str())
+        .and_then(|s| s.parse::<u128>().ok())
+}
+
+/// Division with ceiling (round up)
+#[inline]
+pub fn div_up(a: u128, b: u128) -> u128 {
+    if b == 0 {
+        0
+    } else {
+        a.saturating_add(b - 1) / b
+    }
+}
+
+/// Calculate percentage in basis points
+#[inline]
+pub fn pct_bps(x: u128, bps: u64) -> u128 {
+    x.saturating_mul(bps as u128) / 10_000u128
+}
+
+/// Simulate a token swap with fees using AAVE prices
+pub fn wallet_swap_exact_in(
+    engine: &mut Engine,
+    user: UserId,
+    aave_key: &str,
+    token_in: u32,
+    token_out: u32,
+    amount_in: u128,
+    fee_bps: u64, // e.g. 30 = 0.30%
+) -> Result<u128> {
+    if amount_in == 0 || token_in == token_out {
+        return Ok(0);
+    }
+
+    let px_in = aave_px_e18(engine, aave_key, token_in)
+        .ok_or_else(|| anyhow!("missing price for token_in {}", token_in))?;
+    let px_out = aave_px_e18(engine, aave_key, token_out)
+        .ok_or_else(|| anyhow!("missing price for token_out {}", token_out))?;
+    if px_in == 0 || px_out == 0 {
+        return Err(anyhow!("zero price for swap"));
+    }
+
+    // out = amount_in * price_in / price_out, then fee
+    let gross_out = amount_in.saturating_mul(px_in) / px_out;
+    let net_out = pct_bps(gross_out, 10_000 - fee_bps);
+
+    // mutate wallet
+    let bals = engine
+        .portfolios
+        .get_mut(&user)
+        .ok_or_else(|| anyhow!("user not found"))?;
+    let bal_in = bals.get(TokenId(token_in));
+    if bal_in < amount_in {
+        return Err(anyhow!("insufficient balance of {}", token_in));
+    }
+    let bal_out = bals.get(TokenId(token_out));
+    bals.set(TokenId(token_in), bal_in.saturating_sub(amount_in));
+    bals.set(TokenId(token_out), bal_out.saturating_add(net_out));
+    Ok(net_out)
+}
+
+/// Create a custom action
+pub fn act(v: serde_json::Value) -> Action {
+    Action::Custom(v)
+}
+
+/// Create a transaction
+pub fn mk_tx(to: impl Into<String>, v: serde_json::Value) -> Tx {
+    Tx {
+        to: to.into(),
+        action: act(v),
+        gas_limit: Some(300_000), // Default gas limit
+    }
+}

@@ -14,8 +14,7 @@
 //! - Big-int → `u128` conversion uses a saturating clamp (`u128::MAX`) on overflow.
 
 use num_bigint::BigUint;
-use num_integer::Integer;
-use num_traits::{One, ToPrimitive, Zero};
+use num_traits::{ToPrimitive, Zero};
 
 /// 1e18 fixed-point scale (WAD).
 pub const WAD: u128 = 1_000_000_000_000_000_000u128; // 1e18
@@ -195,55 +194,6 @@ fn to_big(x: u128) -> BigUint {
 #[inline]
 fn big_to_u128(x: BigUint) -> u128 {
     x.to_u128().unwrap_or(u128::MAX)
-}
-
-#[inline]
-#[must_use]
-/// `floor(a*b/d)` using big integers (saturates to `u128::MAX` if `d == 0`).
-fn mul_div_floor_u128(a: u128, b: u128, d: u128) -> u128 {
-    if a == 0 || b == 0 {
-        return 0;
-    }
-    if d == 0 {
-        return u128::MAX;
-    }
-    let num = to_big(a) * to_big(b);
-    big_to_u128(num / to_big(d))
-}
-
-#[inline]
-#[must_use]
-/// `ceil(a*b/d)` using big integers (saturates to `u128::MAX` if `d == 0`).
-fn mul_div_ceil_u128(a: u128, b: u128, d: u128) -> u128 {
-    if a == 0 || b == 0 {
-        return 0;
-    }
-    if d == 0 {
-        return u128::MAX;
-    }
-    let num = to_big(a) * to_big(b);
-    let den = to_big(d);
-    let (q, r) = num.div_rem(&den);
-    if r.is_zero() {
-        big_to_u128(q)
-    } else {
-        big_to_u128(q + BigUint::one())
-    }
-}
-
-#[inline]
-fn floor_div_i32(a: i32, b: i32) -> i32 {
-    let (q, r) = (a / b, a % b);
-    if (r != 0) && ((r > 0) != (b > 0)) {
-        q - 1
-    } else {
-        q
-    }
-}
-
-#[inline]
-fn nearest_usable_tick_floor(tick: i32, spacing: i32) -> i32 {
-    floor_div_i32(tick, spacing) * spacing
 }
 
 /// Uniswap V3 tick ↔ sqrt-price helpers (approximate via `f64`).

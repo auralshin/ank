@@ -3,8 +3,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt;
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::path::PathBuf;
+
+const DEFAULT_DATA_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/data");
 
 #[inline]
 fn normalize_epoch(ts: u64) -> u64 {
@@ -71,25 +72,34 @@ impl Asset {
     }
 }
 
-/// Mock Price API that acts as an external price data provider
 pub struct MockPriceAPI {
-    /// In-memory cache of price data indexed by asset
     price_cache: HashMap<Asset, Vec<PriceData>>,
-    /// Directory where CSV files are stored (expects `<data_dir>/prices/*.csv`)
     data_dir: PathBuf,
 }
 
 impl MockPriceAPI {
-    /// Create a new MockPriceAPI instance
-    pub fn new(data_dir: impl Into<PathBuf>) -> Self {
+    /// Create a new MockPriceAPI instance with hardcoded data directory
+    pub fn new() -> Self {
         Self {
             price_cache: HashMap::new(),
-            data_dir: data_dir.into(),
+            data_dir: PathBuf::from(DEFAULT_DATA_DIR),
         }
+    }
+
+    /// Get the hardcoded data directory path
+    fn data_dir(&self) -> PathBuf {
+        self.data_dir.clone()
     }
 
     fn csv_path_for(&self, asset: &Asset) -> PathBuf {
         self.data_dir.join("prices").join(asset.csv_filename())
+    }
+
+    pub fn with_dir(data_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            price_cache: HashMap::new(),
+            data_dir: data_dir.into(),
+        }
     }
 
     /// Load price data from CSV file for a specific asset into cache
@@ -139,11 +149,6 @@ impl MockPriceAPI {
         Ok(())
     }
 
-    /// Force-reload an asset from disk
-    pub fn reload(&mut self, asset: Asset) -> Result<()> {
-        self.load_asset_data(asset)
-    }
-
     /// Ensure data for an asset is loaded; return an immutable reference from cache
     fn ensure_loaded(&mut self, asset: Asset) -> Result<&Vec<PriceData>> {
         if !self.price_cache.contains_key(&asset) {
@@ -178,32 +183,6 @@ impl MockPriceAPI {
                     }
                     let t = (timestamp - before.timestamp) as f64 / dt;
                     Ok(before.close + (after.close - before.close) * t)
-                }
-            }
-        }
-    }
-
-    /// Get OHLC **exact** or **closest** to a timestamp
-    pub fn get_ohlc(&mut self, asset: Asset, timestamp: u64) -> Result<PriceData> {
-        let prices = self.ensure_loaded(asset)?;
-
-        match prices.binary_search_by_key(&timestamp, |p| p.timestamp) {
-            Ok(i) => Ok(prices[i].clone()),
-            Err(i) => {
-                if i == 0 {
-                    Ok(prices[0].clone())
-                } else if i >= prices.len() {
-                    Ok(prices[prices.len() - 1].clone())
-                } else {
-                    let before = &prices[i - 1];
-                    let after = &prices[i];
-                    let before_diff = timestamp.saturating_sub(before.timestamp);
-                    let after_diff = after.timestamp.saturating_sub(timestamp);
-                    if before_diff <= after_diff {
-                        Ok(before.clone())
-                    } else {
-                        Ok(after.clone())
-                    }
                 }
             }
         }
@@ -260,13 +239,13 @@ impl MockPriceAPI {
         let mut close = None::<f64>;
         let mut volume_sum = 0.0;
 
-        let mut flush = |bucket_start: u64,
-                         open: &mut Option<f64>,
-                         close: &mut Option<f64>,
-                         high: &mut f64,
-                         low: &mut f64,
-                         volume_sum: &mut f64,
-                         out: &mut Vec<PriceData>| {
+        let flush = |bucket_start: u64,
+                     open: &mut Option<f64>,
+                     close: &mut Option<f64>,
+                     high: &mut f64,
+                     low: &mut f64,
+                     volume_sum: &mut f64,
+                     out: &mut Vec<PriceData>| {
             if let (Some(o), Some(c)) = (*open, *close) {
                 out.push(PriceData {
                     timestamp: bucket_start,
@@ -328,64 +307,6 @@ impl MockPriceAPI {
         Ok(out)
     }
 
-    /// Simulate real API: point-in-time price
-    pub async fn api_get_price(&mut self, symbol: &str, timestamp: Option<u64>) -> Result<f64> {
-        let asset = Asset::from_str(symbol)?;
-        let ts = timestamp.unwrap_or_else(|| {
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("time went backwards")
-                .as_secs()
-        });
-        self.get_price(asset, ts)
-    }
-
-    /// Simulate real API: historical OHLC rows
-    pub async fn api_get_historical(
-        &mut self,
-        symbol: &str,
-        start: u64,
-        end: u64,
-    ) -> Result<Vec<PriceData>> {
-        let asset = Asset::from_str(symbol)?;
-        self.get_ohlc_range(asset, start, end)
-    }
-
-    /// Optional: higher-level API responses
-    pub async fn api_price_response(
-        &mut self,
-        symbol: &str,
-        timestamp: Option<u64>,
-    ) -> Result<PriceResponse> {
-        let ts = timestamp.unwrap_or_else(|| {
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("time went backwards")
-                .as_secs()
-        });
-        let price = self.api_get_price(symbol, Some(ts)).await?;
-        Ok(PriceResponse {
-            symbol: symbol.to_uppercase(),
-            price,
-            timestamp: ts,
-        })
-    }
-
-    pub async fn api_historical_response(
-        &mut self,
-        symbol: &str,
-        start: u64,
-        end: u64,
-    ) -> Result<HistoricalResponse> {
-        let data = self.api_get_historical(symbol, start, end).await?;
-        Ok(HistoricalResponse {
-            symbol: symbol.to_uppercase(),
-            data,
-            start,
-            end,
-        })
-    }
-
     /// List all available assets (static)
     pub fn list_assets(&self) -> Vec<Asset> {
         vec![
@@ -409,22 +330,6 @@ struct PriceDataRecord {
     volume: f64,
 }
 
-/// API response structures for external compatibility
-#[derive(Debug, Serialize, Deserialize)]
-pub struct PriceResponse {
-    pub symbol: String,
-    pub price: f64,
-    pub timestamp: u64,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct HistoricalResponse {
-    pub symbol: String,
-    pub data: Vec<PriceData>,
-    pub start: u64,
-    pub end: u64,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -441,26 +346,22 @@ mod tests {
         let sample_data = "timestamp,open,high,low,close,volume\n1704067200,3000.0,3100.0,2950.0,3050.0,1000000.0\n";
         std::fs::write(data_dir.join("eth_consolidated.csv"), sample_data).unwrap();
 
-        let mut api = MockPriceAPI::new(temp_dir.path().join("data"));
+        let mut api = MockPriceAPI::new();
 
         // Test price retrieval
         let price = api.get_price(Asset::ETH, 1704067200).unwrap();
         assert_eq!(price, 3050.0);
 
-        // Test API endpoint simulation
-        let api_price = api.api_get_price("ETH", Some(1704067200)).await.unwrap();
-        assert_eq!(price, api_price);
+        // Test direct access methods
+        let eth_asset = Asset::ETH;
+        let direct_price = api.get_price(eth_asset, 1704067200).unwrap();
+        assert_eq!(price, direct_price);
 
         // Test historical data
         let historical = api
-            .api_get_historical("ETH", 1704067200, 1704067200 + 3600)
-            .await
+            .get_ohlc_range(Asset::ETH, 1704067200, 1704067200 + 3600)
             .unwrap();
         assert_eq!(historical.len(), 1);
-
-        // Test OHLC exact/closest
-        let ohlc = api.get_ohlc(Asset::ETH, 1704067200 + 10).unwrap();
-        assert_eq!(ohlc.timestamp, 1704067200);
 
         // Test resampling: single bucket
         let res = api

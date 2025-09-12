@@ -1,0 +1,40 @@
+{
+  "user": 12345,
+  "start_ts": 1748736000,
+  "steps": 10,
+  "initial_wallet": {
+    "0": "10000000000000000000000",
+    "1": "5000000000000000000"
+  },
+  "tokens": { "USDC": 0, "WETH": 1 },
+  "protocol_ids": { "aave_id": "aave-v3", "lido_id": "lido", "uniswap_id": "uniswap-v3" },
+  "price_config": {
+    "kind": "historical",
+    "range": { "start_ts": 1748736000, "end_ts": 1748736540 },
+    "interval_secs": 60,
+    "routes": [
+      { "key": "ETH", "target": "aave-v3", "token_id": 1 }
+    ]
+  },
+  "strategy": {
+    "kind": "aave_leverage_band",
+    "aave_id": "aave-v3",
+    "uniswap_id": "uniswap-v3",
+    "collateral_token": 1,
+    "debt_token": 0,
+    "target_ltv_bps": 8000,
+    "band_bps": 500,
+    "cooldown_secs": 300,
+    "mode": "short_via_swap"
+  },
+  "rates_config": {
+    "variable_borrow_rates": {
+      "USDC": "27000000000000000000000000",
+      "WETH": "1000000000000000000000000"
+    },
+    "supply_rates": {
+      "USDC": "20000000000000000000000000",
+      "WETH": "800000000000000000000000"
+    }
+  }
+}

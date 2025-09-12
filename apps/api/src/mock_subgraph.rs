@@ -18,13 +18,12 @@ impl MockSubgraphProvider {
     pub fn new(config: MarketDataConfig) -> Self {
         let base_price = match &config {
             MarketDataConfig::Mock { base_price, .. } => *base_price,
-            MarketDataConfig::Hybrid { .. } => 1800.0, // Default ETH price
-            _ => 1800.0,
+            MarketDataConfig::Subgraph { .. } => 3000.0, // Default ETH price for subgraph mode
         };
 
         let seed = match &config {
             MarketDataConfig::Mock { seed, .. } => seed.unwrap_or(0),
-            _ => 0,
+            MarketDataConfig::Subgraph { .. } => 0, // Default seed for subgraph mode
         };
 
         Self {
@@ -42,79 +41,11 @@ impl MockSubgraphProvider {
         timestamp: u64,
         user_data: Option<UserPositionData>,
     ) -> Result<MarketData> {
-        self.current_step += 1;
-
         match &self.config {
-            MarketDataConfig::Mock {
-                base_price,
-                volatility,
-                volume_pattern,
-                liquidity_depth,
-                seed: _,
-            } => {
-                // Copy out to end immutable borrow of self before &mut calls
-                let bp = *base_price;
-                let vol = *volatility;
-                let vol_pat = volume_pattern.clone();
-                let liq = *liquidity_depth;
-
-                let current_price = self.generate_price_movement(bp, vol, &vol_pat);
-                let previous_price = self.price_history.last().copied().unwrap_or(bp);
-
-                self.price_history.push(current_price);
-                if self.price_history.len() > 1000 {
-                    self.price_history.remove(0); // Keep last 1000 prices
-                }
-
-                let volume_24h = self.generate_volume(&vol_pat, timestamp);
-                let calculated_volatility = self.calculate_volatility();
-
-                Ok(MarketData {
-                    timestamp,
-                    current_price,
-                    previous_price,
-                    oracle_price: current_price * (1.0 + self.rng.gen_range(-0.001..0.001)), // Small oracle deviation
-                    volume_24h,
-                    liquidity_usd: liq * (1.0 + self.rng.gen_range(-0.1..0.1)),
-                    volatility: calculated_volatility,
-                    price_impact_bps: self.calculate_price_impact(volume_24h, liq),
-
-                    // User-specific data (from provided user_data or defaults)
-                    user_lp_balance: user_data.as_ref().map(|u| u.lp_balance).unwrap_or(0),
-                    position_entry_price: user_data
-                        .as_ref()
-                        .map(|u| u.entry_price)
-                        .unwrap_or(current_price),
-                    position_id: user_data.as_ref().map(|u| u.position_id).unwrap_or(0),
-                    total_value_usd: user_data.as_ref().map(|u| u.total_value_usd).unwrap_or(0.0),
-                    il_percentage: self.calculate_impermanent_loss(
-                        user_data
-                            .as_ref()
-                            .map(|u| u.entry_price)
-                            .unwrap_or(current_price),
-                        current_price,
-                    ),
-
-                    // Hook-specific data
-                    fee_tier_dynamic: 0.003 + (calculated_volatility * 0.01), // Simple dynamic fee
-                    amplification_current: self.calculate_amplification(calculated_volatility),
-                    curve_price: current_price * 1.001, // Simple curve adjustment
-                })
-            }
-
+            MarketDataConfig::Mock { .. } => self.get_mock_subgraph_data(timestamp, user_data),
             MarketDataConfig::Subgraph { .. } => {
-                // TODO: Implement actual subgraph queries
-                // For now, return mock data
-                self.get_mock_subgraph_data(timestamp, user_data)
-            }
-
-            MarketDataConfig::Hybrid {
-                mock_liquidity,
-                volatility_multiplier,
-            } => {
-                // TODO: Implement hybrid approach with real price feeds
-                // For now, return enhanced mock data
-                self.get_hybrid_data(timestamp, user_data, *volatility_multiplier)
+                // Use CSV-based historical data from hardcoded directory
+                self.get_subgraph_csv_data(timestamp, user_data)
             }
         }
     }
@@ -126,14 +57,14 @@ impl MockSubgraphProvider {
             "random" => {
                 // Random walk with volatility
                 let previous = self.price_history.last().copied().unwrap_or(base_price);
-                let change = rng.gen_range(-volatility..volatility);
+                let change = rng.random_range(-volatility..volatility);
                 previous * (1.0 + change)
             }
 
             "trending" => {
                 // Trending movement with some noise
                 let trend = 0.001 * (self.current_step as f64).sin(); // Slow trending
-                let noise = rng.gen_range(-volatility / 2.0..volatility / 2.0);
+                let noise = rng.random_range(-volatility / 2.0..volatility / 2.0);
                 let previous = self.price_history.last().copied().unwrap_or(base_price);
                 previous * (1.0 + trend + noise)
             }
@@ -142,14 +73,14 @@ impl MockSubgraphProvider {
                 // Cyclical pattern (useful for testing oscillating strategies)
                 let cycle = (2.0 * PI * self.current_step as f64 / 144.0).sin(); // 24 hour cycle assuming 10min intervals
                 let amplitude = volatility * 2.0;
-                let noise = rng.gen_range(-volatility / 4.0..volatility / 4.0);
+                let noise = rng.random_range(-volatility / 4.0..volatility / 4.0);
                 base_price * (1.0 + amplitude * cycle + noise)
             }
 
             _ => {
                 // Default to random
                 let previous = self.price_history.last().copied().unwrap_or(base_price);
-                let change = rng.gen_range(-volatility..volatility);
+                let change = rng.random_range(-volatility..volatility);
                 previous * (1.0 + change)
             }
         }
@@ -160,10 +91,10 @@ impl MockSubgraphProvider {
         let base_volume = 1_000_000.0; // 1M USD base daily volume
 
         match pattern {
-            "random" => base_volume * rng.gen_range(0.5..2.0),
+            "random" => base_volume * rng.random_range(0.5..2.0),
             "trending" => {
                 let trend_factor = 1.0 + (self.current_step as f64 / 1000.0).sin() * 0.3;
-                base_volume * trend_factor * rng.gen_range(0.8..1.2)
+                base_volume * trend_factor * rng.random_range(0.8..1.2)
             }
             "cyclical" => {
                 // Simulate daily volume patterns (higher during US trading hours)
@@ -174,9 +105,9 @@ impl MockSubgraphProvider {
                 } else {
                     0.7 // Lower volume otherwise
                 };
-                base_volume * daily_cycle * rng.gen_range(0.9..1.1)
+                base_volume * daily_cycle * rng.random_range(0.9..1.1)
             }
-            _ => base_volume * rng.gen_range(0.5..2.0),
+            _ => base_volume * rng.random_range(0.5..2.0),
         }
     }
 
@@ -227,6 +158,55 @@ impl MockSubgraphProvider {
         base_amp * volatility_adjustment
     }
 
+    fn get_subgraph_csv_data(
+        &mut self,
+        timestamp: u64,
+        user_data: Option<UserPositionData>,
+    ) -> Result<MarketData> {
+        use crate::mock_events::MockEventProvider;
+
+        // Use hardcoded data directory for uniswap events
+        let data_dir = "/Users/auralshin/ank-main/ank/apps/api/data";
+        let events_file = "uniswap_events/sample_events.csv";
+
+        // Create event provider and load events
+        let mut event_provider = MockEventProvider::new(data_dir);
+        event_provider.load_events(events_file)?;
+
+        // Create a range for the current timestamp (use a small window around it)
+        let range = TsRange {
+            start_ts: timestamp.saturating_sub(3600), // 1 hour before
+            end_ts: timestamp + 3600,                 // 1 hour after
+        };
+
+        // Get market data for the range
+        let market_data_series =
+            event_provider.get_market_data_for_range(&range, self.base_price)?;
+
+        // Find the closest market data to the requested timestamp
+        if let Some(closest_data) = market_data_series
+            .iter()
+            .min_by_key(|md| (md.timestamp as i64 - timestamp as i64).abs())
+        {
+            let mut result = closest_data.clone();
+
+            // Override user-specific data if provided
+            if let Some(user) = user_data {
+                result.user_lp_balance = user.lp_balance;
+                result.position_entry_price = user.entry_price;
+                result.position_id = user.position_id;
+                result.total_value_usd = user.total_value_usd;
+                result.il_percentage =
+                    self.calculate_impermanent_loss(user.entry_price, result.current_price);
+            }
+
+            Ok(result)
+        } else {
+            // Fallback to mock data if no historical data available
+            self.get_mock_subgraph_data(timestamp, user_data)
+        }
+    }
+
     fn get_mock_subgraph_data(
         &mut self,
         timestamp: u64,
@@ -247,8 +227,8 @@ impl MockSubgraphProvider {
             current_price,
             previous_price,
             oracle_price: current_price,
-            volume_24h: 5_000_000.0 + self.rng.gen_range(-1_000_000.0..1_000_000.0),
-            liquidity_usd: 50_000_000.0 + self.rng.gen_range(-5_000_000.0..5_000_000.0),
+            volume_24h: 5_000_000.0 + self.rng.random_range(-1_000_000.0..1_000_000.0),
+            liquidity_usd: 50_000_000.0 + self.rng.random_range(-5_000_000.0..5_000_000.0),
             volatility: 0.03,
             price_impact_bps: 15,
 
@@ -272,23 +252,6 @@ impl MockSubgraphProvider {
             curve_price: current_price * 1.002,
         })
     }
-
-    fn get_hybrid_data(
-        &mut self,
-        timestamp: u64,
-        user_data: Option<UserPositionData>,
-        volatility_multiplier: f64,
-    ) -> Result<MarketData> {
-        // Enhanced mock data for hybrid mode
-        let mut base_data = self.get_mock_subgraph_data(timestamp, user_data)?;
-
-        // Apply volatility multiplier
-        base_data.volatility *= volatility_multiplier;
-        base_data.price_impact_bps =
-            (base_data.price_impact_bps as f64 * volatility_multiplier) as u32;
-
-        Ok(base_data)
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -297,34 +260,4 @@ pub struct UserPositionData {
     pub entry_price: f64,
     pub position_id: u64,
     pub total_value_usd: f64,
-}
-
-/// Query interface for future subgraph integration
-pub async fn query_subgraph_data(
-    _subgraph_url: &str,
-    _pool_address: &str,
-    _start_timestamp: u64,
-    _end_timestamp: u64,
-) -> Result<Vec<MarketData>> {
-    // TODO: Implement actual subgraph queries
-    // This would use GraphQL to query Uniswap V3 subgraph for:
-    // - Pool state changes
-    // - Swap events
-    // - Mint/Burn events
-    // - Price data
-    // - Volume data
-    // - Liquidity data
-
-    // For now, return empty vec
-    Ok(vec![])
-}
-
-/// Future function to fetch real-time price feeds
-pub async fn fetch_price_feed(_feed_url: &str) -> Result<f64> {
-    // TODO: Implement price feed fetching from sources like:
-    // - Chainlink oracles
-    // - CoinGecko API
-    // - Other price APIs
-
-    Ok(1800.0) // Mock ETH price
 }

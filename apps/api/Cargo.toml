@@ -3,6 +3,10 @@ name = "ank-api"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+default = ["fees"]
+fees = []
+
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
@@ -21,7 +25,7 @@ tempfile = "3.0"
 zip = "2.1"
 ank-accounting = { path = "../../core/accounting" }
 ank-exec       = { path = "../../core/exec" }
-ank-engine     = { path = "../../core/engine" }
+ank-engine     = { path = "../../core/engine", features = ["fees"] }
 ank-math       = { path = "../../core/math" }
 ank-protocol   = { path = "../../core/protocol" }
 ank-replay     = { path = "../../core/replay" }

@@ -10,6 +10,7 @@ serde_json.workspace = true
 indexmap.workspace = true
 ank-protocol = { path = "../../core/protocol" }
 ank-accounting = { path = "../../core/accounting" }
+ank-common = { path = "../../core/common" }
 ank-math = { path = "../../core/math" }
 ts-rs = { workspace = true, optional = true }
 

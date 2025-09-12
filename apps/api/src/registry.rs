@@ -1,10 +1,19 @@
 use ank_accounting::{Timestamp, TokenId};
+use ank_engine::{FeesConfig, GasPricePolicy, OnShortfall};
 use ank_protocol::Protocol;
 use ank_protocol_aave_v3 as aave;
 use ank_protocol_lido as lido;
 use ank_protocol_uniswap_v3 as uni;
 use indexmap::IndexMap;
 use serde_json::json;
+
+pub fn build_fees_config() -> FeesConfig {
+    FeesConfig {
+        gas_token: TokenId(1),                // ETH
+        price: GasPricePolicy::FixedGwei(20), // 20 gwei
+        on_shortfall: OnShortfall::RejectTx,
+    }
+}
 
 pub fn build_registry() -> IndexMap<String, Box<dyn Protocol>> {
     let mut r: IndexMap<String, Box<dyn Protocol>> = IndexMap::new();

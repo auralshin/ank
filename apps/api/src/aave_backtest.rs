@@ -5,78 +5,15 @@ use ank_accounting::{Balances, TokenId, UserId};
 use ank_engine::Engine;
 use ank_risk::{compute_aave_values_from_views, RiskAccumulator};
 
+use crate::aave_strategy::create_strategy;
+use crate::aave_utils::{aave_px_e18, div_up, mk_tx, pct_bps, wallet_swap_exact_in};
 use crate::prices::PriceFeed;
-use crate::registry::build_registry;
-use crate::strategy::{create_strategy, Strategy};
+use crate::registry::{build_fees_config, build_registry};
 use crate::types::*;
 use ank_exec::{Tx, TxBundle};
 use ank_protocol::Action;
 use serde_json::json;
 use std::collections::HashSet;
-
-fn aave_px_e18(engine: &Engine, aave_key: &str, token: u32) -> Option<u128> {
-    let p = engine.protocols.get(aave_key)?;
-    let m = p.view_market();
-    m.get("reserves")
-        .and_then(|r| r.get(&token.to_string()))
-        .and_then(|rv| rv.get("price_e18"))
-        .and_then(|v| v.as_str())
-        .and_then(|s| s.parse::<u128>().ok())
-}
-
-fn wallet_swap_exact_in(
-    engine: &mut Engine,
-    user: UserId,
-    aave_key: &str,
-    token_in: u32,
-    token_out: u32,
-    amount_in: u128,
-    fee_bps: u64, // e.g. 30 = 0.30%
-) -> Result<u128> {
-    if amount_in == 0 || token_in == token_out {
-        return Ok(0);
-    }
-
-    let px_in = aave_px_e18(engine, aave_key, token_in)
-        .ok_or_else(|| anyhow!("missing price for token_in {}", token_in))?;
-    let px_out = aave_px_e18(engine, aave_key, token_out)
-        .ok_or_else(|| anyhow!("missing price for token_out {}", token_out))?;
-    if px_in == 0 || px_out == 0 {
-        return Err(anyhow!("zero price for swap"));
-    }
-
-    // out = amount_in * price_in / price_out, then fee
-    let gross_out = amount_in.saturating_mul(px_in) / px_out;
-    let net_out = pct_bps(gross_out, 10_000 - fee_bps);
-
-    // mutate wallet
-    let bals = engine
-        .portfolios
-        .get_mut(&user)
-        .ok_or_else(|| anyhow!("user not found"))?;
-    let bal_in = bals.get(TokenId(token_in));
-    if bal_in < amount_in {
-        return Err(anyhow!("insufficient balance of {}", token_in));
-    }
-    let bal_out = bals.get(TokenId(token_out));
-    bals.set(TokenId(token_in), bal_in.saturating_sub(amount_in));
-    bals.set(TokenId(token_out), bal_out.saturating_add(net_out));
-    Ok(net_out)
-}
-
-#[inline]
-fn pct_bps(x: u128, bps: u64) -> u128 {
-    x.saturating_mul(bps as u128) / 10_000u128
-}
-
-#[inline]
-fn div_up(a: u128, b: u128) -> u128 {
-    if b == 0 {
-        0
-    } else {
-        a.saturating_add(b - 1) / b
-    }
-}
 
 fn tokens_needed_for_aave(strategy: &StrategyConfig) -> Vec<u32> {
     use StrategyConfig::*;
@@ -222,21 +159,9 @@ fn resolve_pids(req: &BacktestRequest) -> Pids {
     }
 }
 
-fn act(v: serde_json::Value) -> Action {
-    Action::Custom(v)
-}
-fn mk_tx(to: impl Into<String>, v: serde_json::Value) -> Tx {
-    Tx {
-        to: to.into(),
-        action: act(v),
-        gas_limit: None,
-    }
-}
 fn mk_bundle(txs: Vec<Tx>) -> TxBundle {
     TxBundle { txs }
 }
-
-// ---------------- MAIN ----------------
 
 pub fn run_backtest(req: BacktestRequest) -> Result<BacktestResponse> {
     // 1) Engine + wallet
@@ -248,15 +173,41 @@ pub fn run_backtest(req: BacktestRequest) -> Result<BacktestResponse> {
         let units = parse_e18(units_e18)?;
         b.set(TokenId(*tok), units);
     }
+
+    // Ensure ETH is available for gas fees
+    // Get gas price from simulation config or use default
+    let gas_price_gwei = req
+        .simulation
+        .as_ref()
+        .map(|s| s.gas_price_gwei)
+        .unwrap_or(20); // Default 20 gwei
+
+    // Calculate minimum ETH needed for gas (estimate 100 transactions * 200k gas each)
+    let estimated_gas_total = 100u128 * 200_000u128; // Conservative estimate
+    let gas_cost_wei = estimated_gas_total * (gas_price_gwei as u128) * 1_000_000_000u128; // Convert gwei to wei
+    let min_eth_for_gas = gas_cost_wei.max(1_000_000_000_000_000_000u128); // At least 1 ETH
+
+    // Ensure user has sufficient ETH for gas fees
+    let current_eth = b.get(TokenId(1));
+    if current_eth < min_eth_for_gas {
+        b.set(TokenId(1), min_eth_for_gas);
+        tracing::info!(
+            "Added {} ETH for gas fees (gas_price: {} gwei)",
+            min_eth_for_gas as f64 / 1e18,
+            gas_price_gwei
+        );
+    }
+
     portfolios.insert(req.user, b);
 
-    let mut engine = Engine {
-        protocols: registry,
-        portfolios,
-        ts: req.start_ts,
-        step_idx: 0,
-        metrics: Default::default(),
-    };
+    let mut engine = Engine::new(registry, req.start_ts);
+
+    // Configure fees
+    #[cfg(feature = "fees")]
+    engine.set_fees(Some(build_fees_config()));
+
+    // Set initial portfolios
+    engine.portfolios = portfolios;
 
     // 2) Ensure Aave reserves exist for the strategy tokens
     ensure_aave_reserves_for_strategy(&mut engine, &req)?;
@@ -370,6 +321,7 @@ pub fn run_backtest(req: BacktestRequest) -> Result<BacktestResponse> {
     let mut snapshots: Vec<Snapshot> = Vec::with_capacity(timeline.len());
     let mut last_rebalance_ts: Option<u64> = None;
     let mut risk_accumulator = RiskAccumulator::default();
+    let mut total_gas_cost_usd = 0.0;
 
     // Create strategy instance
     let mut strategy = create_strategy(&req.strategy);
@@ -450,7 +402,7 @@ pub fn run_backtest(req: BacktestRequest) -> Result<BacktestResponse> {
                             let debt_px = aave_px_e18(&engine, aave, *debt_token).unwrap_or(0);
 
                             if coll_px > 0 && debt_px > 0 {
-                                let mut repay_units_need = div_up(excess_val, debt_px);
+                                let repay_units_need = div_up(excess_val, debt_px);
 
                                 // Check if we already have debt tokens to repay
                                 let have_debt = engine
@@ -504,9 +456,64 @@ pub fn run_backtest(req: BacktestRequest) -> Result<BacktestResponse> {
         let bundles = if txs.is_empty() {
             vec![mk_bundle(vec![])]
         } else {
-            vec![mk_bundle(txs)]
+            vec![mk_bundle(txs.clone())] // Clone txs for gas calculation
         };
         let _outs = engine.tick_with_bundles(req.user, bundles)?;
+
+        // Calculate gas costs for executed transactions
+        let gas_cost_usd = if !txs.is_empty() {
+            let gas_price_gwei = req
+                .simulation
+                .as_ref()
+                .map(|s| s.gas_price_gwei)
+                .unwrap_or(20); // Default 20 gwei
+
+            // Get ETH price for gas cost calculation (assume ETH is token 1)
+            let eth_price_e18 = maybe_price_from_constant_cfg(1, &req)
+                .or_else(|| {
+                    // Try to get current ETH price from engine/oracle if available
+                    engine.protocols.get(&pids.aave).and_then(|aave| {
+                        let market = aave.view_market();
+                        market
+                            .get("reserves")
+                            .and_then(|r| r.as_object())
+                            .and_then(|reserves| reserves.get("1"))
+                            .and_then(|eth_reserve| eth_reserve.get("price_e18"))
+                            .and_then(|p| p.as_str())
+                            .and_then(|p| p.parse::<u128>().ok())
+                    })
+                })
+                .unwrap_or(3_000_000_000_000_000_000_000u128); // Default $3000 ETH
+
+            let eth_price_usd = eth_price_e18 as f64 / 1e18;
+
+            // Calculate total gas used (estimate based on transaction types)
+            let total_gas_limit: u64 = txs
+                .iter()
+                .map(|tx| {
+                    // Estimate gas usage based on transaction type
+                    match tx.action {
+                        Action::Custom(ref v) => {
+                            match v.get("kind").and_then(|k| k.as_str()) {
+                                Some("deposit") => 150_000,
+                                Some("withdraw") => 180_000,
+                                Some("borrow") => 200_000,
+                                Some("repay") => 150_000,
+                                Some("swap") => 250_000,
+                                _ => 200_000, // Default
+                            }
+                        }
+                        _ => 200_000,
+                    }
+                })
+                .sum();
+
+            // Calculate gas cost: gas_limit * gas_price_gwei * 1e9 (to wei), then convert to USD
+            let gas_cost_wei = total_gas_limit as u128 * gas_price_gwei as u128 * 1_000_000_000u128;
+            (gas_cost_wei as f64 / 1e18) * eth_price_usd
+        } else {
+            0.0
+        };
 
         // After t=0, verify deposit actually landed (common source of “zero dep” symptoms)
         if i == 0 {
@@ -541,7 +548,10 @@ pub fn run_backtest(req: BacktestRequest) -> Result<BacktestResponse> {
         let net = dep.saturating_sub(debt);
 
         // Update risk accumulator
-        risk_accumulator.update(*ts, net, hf_bps);
+        let _ = risk_accumulator.update(*ts, net, hf_bps);
+
+        // Accumulate total gas costs
+        total_gas_cost_usd += gas_cost_usd;
 
         snapshots.push(Snapshot {
             ts: *ts,
@@ -550,6 +560,7 @@ pub fn run_backtest(req: BacktestRequest) -> Result<BacktestResponse> {
             aave_debt_value_e18: debt,
             hf_bps,
             net_value_e18: net,
+            gas_cost_usd,
         });
 
         if (i as u64) + 1 >= steps_budget {
@@ -557,7 +568,7 @@ pub fn run_backtest(req: BacktestRequest) -> Result<BacktestResponse> {
         }
     }
 
-    let summary = create_summary_from_risk_accumulator(risk_accumulator);
+    let summary = create_summary_from_risk_accumulator(risk_accumulator, total_gas_cost_usd);
     Ok(BacktestResponse { snapshots, summary })
 }
 
@@ -568,7 +579,10 @@ fn parse_e18(s: &str) -> Result<u128> {
         .map_err(|_| anyhow!("bad e18 string"))
 }
 
-fn create_summary_from_risk_accumulator(risk_accumulator: RiskAccumulator) -> Summary {
+fn create_summary_from_risk_accumulator(
+    risk_accumulator: RiskAccumulator,
+    total_gas_cost_usd: f64,
+) -> Summary {
     let risk_summary = risk_accumulator.finalize();
 
     Summary {
@@ -588,5 +602,6 @@ fn create_summary_from_risk_accumulator(risk_accumulator: RiskAccumulator) -> Su
         wins: risk_summary.wins.0,
         losses: risk_summary.losses.0,
         win_rate: risk_summary.win_rate,
+        total_gas_cost_usd,
     }
 }

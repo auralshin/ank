@@ -6,6 +6,11 @@ use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 
 use ank_accounting::{Timestamp, UserId};
+
+fn default_data_dir() -> String {
+    concat!(env!("CARGO_MANIFEST_DIR"), "/data").to_string()
+}
+
 #[derive(Debug)]
 pub enum ApiError {
     BadRequest(String),
@@ -50,21 +55,12 @@ pub enum PriceConfig {
         /// seconds between price updates
         interval_secs: u64,
     },
-    /// Mocked "historical csv" mode (no external fetch here; synth candles)
-    HistoricalCsv {
-        range: TsRange,
-        interval_secs: u64,
-        seed: u64,
-        routes: Vec<PriceRoute>,
-        /// anchor price when seeding candles
-        start_price_e18: String,
-    },
     /// Use real historical price data from MockPriceAPI
     Historical {
         range: TsRange,
         interval_secs: u64,
         routes: Vec<PriceRoute>,
-        /// path to the data directory containing consolidated CSV files
+        #[serde(default = "default_data_dir")]
         data_dir: String,
     },
 }
@@ -169,6 +165,10 @@ pub struct BacktestRequest {
     /// Maps token symbol to variable borrow rate per tick (in ray units)
     #[serde(default)]
     pub rates_config: Option<RatesConfig>,
+
+    /// Optional simulation configuration for gas fees and other parameters
+    #[serde(default)]
+    pub simulation: Option<SimulationConfig>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -189,6 +189,8 @@ pub struct Snapshot {
     pub aave_debt_value_e18: u128,
     pub hf_bps: u64,
     pub net_value_e18: u128,
+    /// Gas cost for transactions in this step (in USD)
+    pub gas_cost_usd: f64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -217,6 +219,8 @@ pub struct Summary {
     pub wins: u64,
     pub losses: u64,
     pub win_rate: f64,
+    /// Total gas costs incurred during the backtest (in USD)
+    pub total_gas_cost_usd: f64,
 }
 
 // ----------------------- Uniswap Backtesting Types -------------------------
@@ -304,7 +308,7 @@ pub enum UniswapStrategyConfig {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum MarketDataConfig {
-    /// Mock data for testing (will be replaced with subgraph data later)
+    /// Mock data for testing
     Mock {
         base_price: f64,
         volatility: f64,
@@ -313,16 +317,11 @@ pub enum MarketDataConfig {
         #[serde(default)]
         seed: Option<u64>,
     },
-    /// Subgraph data (future implementation)
+    /// Subgraph data (maps to CSV-based historical data internally)
     Subgraph {
         subgraph_url: String,
         pool_address: String,
         historical_depth_hours: u32,
-    },
-    /// Combined mock + real data
-    Hybrid {
-        mock_liquidity: bool,
-        volatility_multiplier: f64,
     },
 }
 
@@ -486,5 +485,31 @@ pub struct HookPerformanceData {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SimulationConfig {
-    pub gas_usd_per_tx: f64,
+    /// Gas price in gwei (matches engine's GasPricePolicy::FixedGwei)
+    pub gas_price_gwei: u64,
+    /// Gas token (default is TokenId(1) for ETH)
+    #[serde(default = "default_gas_token")]
+    pub gas_token: u32,
+    /// What to do if user cannot pay fees
+    #[serde(default)]
+    pub on_shortfall: GasShortfallPolicy,
+}
+
+fn default_gas_token() -> u32 {
+    1 // ETH
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GasShortfallPolicy {
+    /// Reject the transaction if user cannot pay fees
+    RejectTx,
+    /// Allow negative balance on the gas token
+    AllowDebt,
+}
+
+impl Default for GasShortfallPolicy {
+    fn default() -> Self {
+        GasShortfallPolicy::RejectTx
+    }
 }

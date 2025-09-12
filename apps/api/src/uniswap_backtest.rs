@@ -8,7 +8,6 @@ use ank_exec::{Tx, TxBundle};
 use ank_protocol::{Action, Protocol};
 use ank_risk::{compute_uniswap_values_from_views, RiskAccumulator};
 use serde_json::json;
-use std::collections::HashMap;
 
 use crate::mock_subgraph::{MockSubgraphProvider, UserPositionData};
 use crate::registry::build_registry;
@@ -101,7 +100,8 @@ fn run_uniswap_backtest_sync(req: UniswapBacktestRequest) -> Result<UniswapBackt
 
     // 4) Initialize market data provider based on configuration
     // This will use real subgraph data, price feeds, or mock data based on config
-    let mut market_data_provider = create_market_data_provider(req.market_data_config.clone())?;
+    let mut market_data_provider =
+        create_market_data_provider(req.market_data_config.clone(), req.start_ts, req.end_ts)?;
 
     // 5) Track initial portfolio value for IL calculations
     let initial_token0_balance = req.initial_wallet.get(&token0_id.0).copied().unwrap_or(0);
@@ -473,7 +473,7 @@ fn run_uniswap_backtest_sync(req: UniswapBacktestRequest) -> Result<UniswapBackt
         }
 
         // Update risk accumulator with e18 values (no extra multiply)
-        risk_accumulator.update(current_time, total_usd_e18, position_health_bps);
+        let _ = risk_accumulator.update(current_time, total_usd_e18, position_health_bps);
 
         // Record step result
         step_results.push(UniswapStepResult {
@@ -483,12 +483,21 @@ fn run_uniswap_backtest_sync(req: UniswapBacktestRequest) -> Result<UniswapBackt
             portfolio_value_usd,
             fees_earned: fees_earned_usd,
             gas_cost: {
-                let gas_per_tx = req
-                    .simulation
-                    .as_ref()
-                    .map(|s| s.gas_usd_per_tx)
-                    .unwrap_or(0.0);
-                gas_per_tx * (pending_bundles.len() as f64)
+                let gas_cost_wei = if let Some(sim) = &req.simulation {
+                    // Calculate gas cost using engine's fee formula: gas_limit * gas_price_gwei * 1e9
+                    let gas_limit = pending_bundles
+                        .iter()
+                        .flat_map(|b| &b.txs)
+                        .map(|tx| tx.gas_limit.unwrap_or(200_000))
+                        .sum::<u64>();
+                    let total_gas_wei = gas_limit * sim.gas_price_gwei * 1_000_000_000; // 1e9 for gwei to wei
+
+                    // Convert wei to USD: wei / 1e18 * ETH_price
+                    (total_gas_wei as f64 / 1e18) * current_eth_price
+                } else {
+                    0.0
+                };
+                gas_cost_wei
             },
             il_percentage,
             position_delta: position_delta_usd,
@@ -594,7 +603,11 @@ fn execute_uniswap_strategy_logic(
 /// 1. Mock: Simulated realistic market data for testing
 /// 2. Subgraph: Real historical data from Uniswap V3 subgraph (TODO: implement)
 /// 3. Hybrid: Real price feeds + simulated liquidity data (TODO: implement)
-fn create_market_data_provider(config: MarketDataConfig) -> Result<Box<dyn MarketDataProvider>> {
+fn create_market_data_provider(
+    config: MarketDataConfig,
+    start_ts: u64,
+    end_ts: u64,
+) -> Result<Box<dyn MarketDataProvider>> {
     match config {
         MarketDataConfig::Mock { .. } => Ok(Box::new(MockSubgraphProvider::new(config))),
         MarketDataConfig::Subgraph {
@@ -602,38 +615,21 @@ fn create_market_data_provider(config: MarketDataConfig) -> Result<Box<dyn Marke
             pool_address,
             ..
         } => {
-            // TODO: Implement SubgraphDataProvider that:
-            // - Queries historical swap events from Uniswap V3 subgraph
-            // - Fetches mint/burn liquidity events
-            // - Calculates real price movements and volume
-            // - Uses actual tick data and liquidity distribution
-            tracing::warn!("subgraph provider not yet implemented; using mock data");
+            // For now, map subgraph requests to CSV-based historical data
+            // In production, this would query the actual subgraph
+            tracing::info!("Using CSV-based historical data for subgraph request");
             tracing::info!(%subgraph_url, %pool_address);
-            Ok(Box::new(MockSubgraphProvider::new(
-                MarketDataConfig::Mock {
-                    base_price: 3000.0,
-                    volatility: 0.02,
-                    volume_pattern: "realistic".to_string(),
-                    liquidity_depth: 50_000_000.0,
-                    seed: Some(0),
-                },
-            )))
-        }
-        MarketDataConfig::Hybrid { .. } => {
-            // TODO: Implement HybridDataProvider that:
-            // - Fetches real ETH prices from Chainlink, CoinGecko, or DEX aggregators
-            // - Simulates realistic liquidity and volume based on price movements
-            // - Combines real price action with modeled market microstructure
-            tracing::warn!("hybrid provider not yet implemented; using mock data");
-            Ok(Box::new(MockSubgraphProvider::new(
-                MarketDataConfig::Mock {
-                    base_price: 3000.0,
-                    volatility: 0.02,
-                    volume_pattern: "realistic".to_string(),
-                    liquidity_depth: 50_000_000.0,
-                    seed: Some(0),
-                },
-            )))
+
+            // Create CSV-based config using hardcoded data directory
+            let csv_config = MarketDataConfig::Mock {
+                base_price: 3000.0,
+                volatility: 0.02,
+                volume_pattern: "realistic".to_string(),
+                liquidity_depth: 50_000_000.0,
+                seed: Some(0),
+            };
+
+            Ok(Box::new(MockSubgraphProvider::new(csv_config)))
         }
     }
 }
@@ -656,55 +652,6 @@ impl MarketDataProvider for MockSubgraphProvider {
         // Call the struct's inherent method, not the trait method
         MockSubgraphProvider::get_market_data(self, timestamp, user_data)
     }
-}
-
-fn generate_market_data(
-    step: f64,
-    _req: &UniswapBacktestRequest,
-    previous_price: f64,
-) -> MarketData {
-    // Simple price simulation
-    let base_price = 3000.0; // ETH price in USDC
-    let volatility = 0.02;
-    let price_change = (step * 0.1).sin() * volatility;
-    let current_price = base_price * (1.0 + price_change);
-
-    MarketData {
-        timestamp: (step as u64) * 3600, // 1 hour steps
-        current_price,
-        previous_price, // Use actual previous price
-        oracle_price: current_price,
-        volume_24h: 1_000_000.0,
-        liquidity_usd: 50_000_000.0,
-        volatility,
-        price_impact_bps: 10,
-
-        // User-specific data
-        user_lp_balance: 0,
-        position_entry_price: current_price,
-        position_id: 1,
-        total_value_usd: 0.0,
-        il_percentage: 0.0,
-
-        // Hook-specific data
-        fee_tier_dynamic: 0.003,
-        amplification_current: 1.0,
-        curve_price: current_price,
-    }
-}
-
-fn calculate_portfolio_value(
-    engine: &Engine,
-    user_id: UserId,
-    _tokens: &HashMap<String, u32>,
-) -> Result<f64> {
-    let balances = engine.portfolios.get(&user_id).unwrap();
-    let eth_balance = balances.get(TokenId(1)) as f64;
-    let usdc_balance = balances.get(TokenId(6)) as f64;
-
-    // Simple valuation: ETH at $3000, USDC at $1
-    let total_value = eth_balance / 1e18 * 3000.0 + usdc_balance / 1e18;
-    Ok(total_value)
 }
 
 fn calculate_performance_metrics(

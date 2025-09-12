@@ -1,7 +1,7 @@
 use anyhow::{anyhow, Result};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
-use std::{cmp, f64::consts::E};
+use std::cmp;
 
 use ank_accounting::{Timestamp, TokenId, UserId};
 use ank_math::{ray_div, ray_mul, RAY};
@@ -225,7 +225,7 @@ impl Pendle {
 
     // direction: PT -> SY (sell PT)
     fn quote_pt_to_sy(&self, ts: Timestamp, pt_in: u128) -> (f64, f64) {
-        let p0 = self.proportion();
+        let _p0 = self.proportion();
         let tprop = {
             // tradeProportion = (totalPT + tradeSize) / (totalPT + totalSY)
             let pt = as_f(self.amm.reserve_pt) + as_f(pt_in);
@@ -617,8 +617,8 @@ impl Protocol for Pendle {
                         }
                         // optional cleanup
                         if self.v.user_yt.get(&user).copied().unwrap_or(0) == 0 {
-                            self.v.user_yt_paid_eray.remove(&user);
-                            self.v.user_yt_accrued.remove(&user);
+                            self.v.user_yt_paid_eray.swap_remove(&user);
+                            self.v.user_yt_accrued.swap_remove(&user);
                         }
                         out.events
                             .push(Event::Info(format!("redeem_yt shares={}", shares)));

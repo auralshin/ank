@@ -1,18 +1,12 @@
 use ank_accounting::{Timestamp, TokenId, UserId};
 use ank_common::U128S;
-use ank_math::{liquidity_math, sqrt_price_math, tick_math};
+use ank_math::{liquidity_math, sqrt_price_math, tick_math, MAX_TICK, MIN_TICK, Q96};
 use ank_protocol::{Action, Event, ExecOutcome, Protocol};
 use anyhow::{bail, Result};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "ts-bindings")]
 use ts_rs::TS;
-
-// Uniswap V3 Constants
-pub const MIN_TICK: i32 = -887272;
-pub const MAX_TICK: i32 = 887272;
-pub const Q96: u128 = 1u128 << 96; // 2^96
-pub const MAX_UINT128: u128 = u128::MAX;
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-bindings", derive(TS))]
@@ -265,6 +259,7 @@ impl Pool {
     }
 
     /// Get position by ID
+    #[allow(dead_code)]
     fn get_position(&self, position_id: u64) -> Option<&Position> {
         self.positions.get(&position_id)
     }
@@ -276,36 +271,6 @@ impl Pool {
             .filter(|(_, p)| p.owner == user)
             .map(|(id, p)| (*id, p))
             .collect()
-    }
-}
-
-// replace your integer_sqrt to avoid x + 1 overflow
-fn integer_sqrt(x: u128) -> u128 {
-    if x == 0 {
-        return 0;
-    }
-    // use x/2 + 1 instead of x + 1
-    let mut z = x / 2 + 1;
-    let mut y = x;
-    while z < y {
-        y = z;
-        z = (x / z + z) / 2;
-    }
-    y
-}
-
-#[inline]
-fn div_ceil(n: u128, d: u128) -> u128 {
-    // if you prefer, `bail!` on d==0; here we just return 0
-    if d == 0 {
-        return 0;
-    }
-    let q = n / d;
-    let r = n % d;
-    if r == 0 {
-        q
-    } else {
-        q.saturating_add(1)
     }
 }
 

@@ -1,29 +1,46 @@
+use serde::Deserialize;
+
 use axum::{
     extract::{Path, Query},
-    routing::get,
-    routing::post,
+    routing::{get, post},
     Json, Router,
 };
-use serde::Deserialize;
 use std::net::SocketAddr;
 use tracing_subscriber::{fmt, EnvFilter};
 
-mod backtest;
+mod aave_backtest;
+mod aave_strategy;
+mod aave_utils;
+mod mock_events;
 mod mock_price_api;
 mod mock_subgraph;
 mod prices;
 mod registry;
-mod strategy;
 mod types;
 mod uniswap_backtest;
 mod uniswap_strategy;
 
-use crate::backtest::run_backtest;
-use crate::mock_price_api::{HistoricalResponse, MockPriceAPI, PriceResponse};
+use crate::aave_backtest::run_backtest;
+use crate::mock_price_api::{MockPriceAPI, PriceData};
 use crate::types::{
     ApiError, BacktestRequest, BacktestResponse, UniswapBacktestRequest, UniswapBacktestResponse,
 };
 use crate::uniswap_backtest::run_uniswap_backtest;
+
+#[derive(serde::Serialize)]
+struct PriceResponse {
+    symbol: String,
+    price: f64,
+    timestamp: u64,
+}
+
+#[derive(serde::Serialize)]
+struct HistoricalResponse {
+    symbol: String,
+    data: Vec<PriceData>,
+    start: u64,
+    end: u64,
+}
 
 #[tokio::main]
 async fn main() {
@@ -64,7 +81,8 @@ async fn run_uniswap_backtest_handler(
     Ok(Json(resp))
 }
 
-// Price API handlers
+// -------- Price API handlers --------
+
 #[derive(Deserialize)]
 struct PriceQueryParams {
     timestamp: Option<u64>,
@@ -76,15 +94,16 @@ struct HistoricalQueryParams {
     end: u64,
 }
 
+#[axum::debug_handler]
 async fn get_price_handler(
     Path(symbol): Path<String>,
     Query(params): Query<PriceQueryParams>,
 ) -> Result<Json<PriceResponse>, ApiError> {
-    let mut api = MockPriceAPI::new("./apps/api/data");
-    let price = api
-        .api_get_price(&symbol, params.timestamp)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let mut api = MockPriceAPI::new();
+
+    // Convert symbol to Asset
+    let asset = crate::mock_price_api::Asset::from_str(&symbol)
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
 
     let timestamp = params.timestamp.unwrap_or_else(|| {
         std::time::SystemTime::now()
@@ -93,6 +112,10 @@ async fn get_price_handler(
             .as_secs()
     });
 
+    let price = api
+        .get_price(asset, timestamp)
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+
     Ok(Json(PriceResponse {
         symbol,
         price,
@@ -100,14 +123,19 @@ async fn get_price_handler(
     }))
 }
 
+#[axum::debug_handler]
 async fn get_historical_handler(
     Path(symbol): Path<String>,
     Query(params): Query<HistoricalQueryParams>,
 ) -> Result<Json<HistoricalResponse>, ApiError> {
-    let mut api = MockPriceAPI::new("./apps/api/data");
+    let mut api = MockPriceAPI::new();
+
+    // Convert symbol to Asset
+    let asset = crate::mock_price_api::Asset::from_str(&symbol)
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+
     let data = api
-        .api_get_historical(&symbol, params.start, params.end)
-        .await
+        .get_ohlc_range(asset, params.start, params.end)
         .map_err(|e| ApiError::Internal(e.to_string()))?;
 
     Ok(Json(HistoricalResponse {
@@ -119,7 +147,7 @@ async fn get_historical_handler(
 }
 
 async fn list_assets_handler() -> Result<Json<Vec<String>>, ApiError> {
-    let api = MockPriceAPI::new("./apps/api/data");
+    let api = MockPriceAPI::new();
     let assets = api
         .list_assets()
         .into_iter()

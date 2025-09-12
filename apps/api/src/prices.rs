@@ -1,4 +1,3 @@
-// apps/api/src/prices.rs
 use anyhow::{anyhow, Result};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
@@ -51,17 +50,6 @@ impl PriceFeed {
                 let candles = synth_candles_from_sim(params, start, *interval_secs, 10_000)?;
                 Ok(Self::from_candles(candles, routes)?)
             }
-            PriceConfig::HistoricalCsv {
-                range,
-                interval_secs,
-                seed,
-                routes,
-                start_price_e18,
-            } => {
-                let start = parse_e18(start_price_e18)?;
-                let candles = mock_fetch_ohlc(range, *interval_secs, *seed, start)?;
-                Ok(Self::from_candles(candles, routes)?)
-            }
             PriceConfig::Historical {
                 range,
                 interval_secs,
@@ -83,7 +71,7 @@ impl PriceFeed {
         routes: &[PriceRoute],
         data_dir: &str,
     ) -> Result<Self> {
-        let mut api = MockPriceAPI::new(data_dir);
+        let mut api = MockPriceAPI::with_dir(data_dir);
         let mut events: Vec<(String, ChainEvent)> = Vec::new();
         let mut ts_set: std::collections::BTreeSet<u64> = std::collections::BTreeSet::new();
 
@@ -243,90 +231,6 @@ fn synth_candles_from_sim(
         ts = ts.saturating_add(interval_secs);
     }
     Ok(out)
-}
-
-fn mock_fetch_ohlc(
-    range: &TsRange,
-    interval_secs: u64,
-    seed: u64,
-    start_price: u128,
-) -> Result<Vec<Ohlc>> {
-    let mut out = Vec::new();
-    let mut ts = range.start_ts;
-    let mut prev = start_price;
-    let mut rng = Rng::new(seed);
-
-    while ts <= range.end_ts {
-        let base = prev as f64 / 1e18f64;
-        let noise = (rng.next_f64() - 0.5) * 0.004; // ±0.2%
-        let o = base;
-        let c = (base * (1.0 + noise)).max(0.0);
-        let h = o.max(c) * 1.0005;
-        let l = o.min(c) * 0.9995;
-        let mk = |x: f64| -> u128 { (x * 1e18f64) as u128 };
-        out.push(Ohlc {
-            ts,
-            o: mk(o),
-            h: mk(h),
-            l: mk(l),
-            c: mk(c),
-        });
-        prev = mk(c);
-        ts = ts.saturating_add(interval_secs);
-    }
-    Ok(out)
-}
-
-/// Fetch real OHLC data from MockPriceAPI for the given routes
-fn fetch_real_ohlc(
-    range: &TsRange,
-    interval_secs: u64,
-    routes: &[PriceRoute],
-    data_dir: &str,
-) -> Result<Vec<Ohlc>> {
-    let mut api = MockPriceAPI::new(data_dir);
-
-    if routes.is_empty() {
-        return Err(anyhow!("No routes specified for historical price data"));
-    }
-
-    // We need to create a separate approach since different routes need different prices
-    // For now, let's use the first route's asset price data as the baseline timeline
-    // and we'll handle multi-asset pricing in the from_candles_with_routes function
-
-    let first_route = &routes[0];
-    let first_asset = token_id_to_asset(first_route.token_id)?;
-
-    let price_data =
-        api.get_ohlc_resampled(first_asset, range.start_ts, range.end_ts, interval_secs)?;
-
-    if price_data.is_empty() {
-        return Err(anyhow!(
-            "No historical price data found for the specified range"
-        ));
-    }
-
-    // Convert to our Ohlc format
-    let mut all_candles = Vec::new();
-    for pd in price_data {
-        let to_e18 = |x: f64| -> u128 { (x * 1e18) as u128 };
-
-        all_candles.push(Ohlc {
-            ts: pd.timestamp,
-            o: to_e18(pd.open),
-            h: to_e18(pd.high),
-            l: to_e18(pd.low),
-            c: to_e18(pd.close),
-        });
-    }
-
-    println!(
-        "Loaded {} historical price candles for {} routes",
-        all_candles.len(),
-        routes.len()
-    );
-
-    Ok(all_candles)
 }
 
 /// Map token_id to Asset enum based on common token IDs
