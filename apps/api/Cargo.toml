@@ -1,0 +1,37 @@
+[package]
+name = "ank-api"
+version = "0.1.0"
+edition = "2021"
+
+[features]
+default = ["fees"]
+fees = []
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9.34-deprecated"
+indexmap = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal"] }
+axum = { version = "0.8", features = ["macros", "json"] }
+chrono = { version = "0.4", features = ["serde"] }
+rand = "0.9"
+csv = "1.3"
+tempfile = "3.0"
+zip = "2.1"
+ank-accounting = { path = "../../core/accounting" }
+ank-exec       = { path = "../../core/exec" }
+ank-engine     = { path = "../../core/engine", features = ["fees"] }
+ank-math       = { path = "../../core/math" }
+ank-protocol   = { path = "../../core/protocol" }
+ank-replay     = { path = "../../core/replay" }
+ank-oracle     = { path = "../../core/oracle" }
+ank-risk       = { path = "../../core/risk" }
+ank-common     = { path = "../../core/common" }
+ank-protocol-aave-v3    = { path = "../../protocols/aave-v3" }
+ank-protocol-uniswap-v3 = { path = "../../protocols/uniswap-v3" }
+ank-protocol-lido       = { path = "../../protocols/lido" }

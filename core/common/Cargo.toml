@@ -1,0 +1,16 @@
+[package]
+name = "ank-common"
+version = "0.1.0"
+edition.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+indexmap.workspace = true
+ts-rs = { workspace = true, optional = true }
+
+[features]
+ts-bindings = ["dep:ts-rs"]

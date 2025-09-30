@@ -1,0 +1,40 @@
+{
+  "user": 12345,
+  "start_ts": 1640995200,
+  "end_ts": 1640995800,
+  "steps": 10,
+  "initial_wallet": {
+    "0": 10000000000000000000000,
+    "1": 5000000000000000000
+  },
+  "tokens": {
+    "USDC": 0,
+    "ETH": 1
+  },
+  "pool_config": {
+    "pool_address": "0x88e6A0c2dDD26FEEb64F039a2c41296FcB3f5640",
+    "token0": 0,
+    "token1": 1,
+    "fee_tier": 500,
+    "tick_spacing": 10
+  },
+  "strategy": {
+    "kind": "v4_hook_strategy",
+    "hook_address": "0x1234567890123456789012345678901234567890",
+    "hook_type": "dynamic_fee",
+    "custom_params": {
+      "base_fee_bps": 30,
+      "volatility_multiplier": 1.5,
+      "volume_threshold": 1000000,
+      "max_fee_bps": 100,
+      "min_fee_bps": 5
+    },
+    "test_against_v3_pool": "0x88e6A0c2dDD26FEEb64F039a2c41296FcB3f5640"
+  },
+  "market_data_config": {
+    "kind": "subgraph",
+    "subgraph_url": "https://api.thegraph.com/subgraphs/name/uniswap/uniswap-v3",
+    "pool_address": "0x88e6A0c2dDD26FEEb64F039a2c41296FcB3f5640",
+    "historical_depth_hours": 24
+  }
+}

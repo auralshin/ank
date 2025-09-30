@@ -1,0 +1,19 @@
+[package]
+name = "ank-agents"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+indexmap.workspace = true
+tracing.workspace = true
+ank-accounting = { path = "../accounting" }
+ank-exec = { path = "../exec" }
+ank-protocol = { path = "../protocol" }
+ank-engine = { path = "../engine" }
+ts-rs = { workspace = true, optional = true }
+
+[features]
+ts-bindings = ["dep:ts-rs"]

@@ -1,0 +1,36 @@
+{
+  "user": 12345,
+  "start_ts": 1640995200,
+  "end_ts": 1640995800,
+  "steps": 10,
+  "initial_wallet": {
+    "0": 10000000000000000000000,
+    "1": 5000000000000000000
+  },
+  "tokens": {
+    "USDC": 0,
+    "ETH": 1
+  },
+  "pool_config": {
+    "pool_address": "0x88e6A0c2dDD26FEEb64F039a2c41296FcB3f5640",
+    "token0": 0,
+    "token1": 1,
+    "fee_tier": 500,
+    "tick_spacing": 10
+  },
+  "strategy": {
+    "kind": "concentrated_liquidity",
+    "pool_address": "0x88e6A0c2dDD26FEEb64F039a2c41296FcB3f5640",
+    "token0": 0,
+    "token1": 1,
+    "price_range_bps": 200,
+    "capital_efficiency": 1.5,
+    "auto_compound": true
+  },
+  "market_data_config": {
+    "kind": "subgraph",
+    "subgraph_url": "https://api.thegraph.com/subgraphs/name/uniswap/uniswap-v3",
+    "pool_address": "0x88e6A0c2dDD26FEEb64F039a2c41296FcB3f5640",
+    "historical_depth_hours": 24
+  }
+}

@@ -7,3 +7,4 @@ dist
 
 **/*.csv
 **/node_modules
+**/dist

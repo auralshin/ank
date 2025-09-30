@@ -1,4 +1,0 @@
-lambda:
-  risk: 1000000   # λ_risk for HF shortfall squared
-  dd:   1         # λ_dd per e18 drawdown
-  vol:  1         # λ_vol per e18 volatility

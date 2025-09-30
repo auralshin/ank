@@ -1,6 +1,7 @@
 [workspace]
 members = [
   "core/accounting",
+  "core/common",
   "core/protocol",
   "core/exec",
   "core/oracle",
@@ -8,15 +9,15 @@ members = [
   "core/replay",
   "core/math",
   "core/engine",
-  "strategy/sdk",
-  "strategy/examples",
+  "core/agents",
+  "core/opt",
+  "core/ank",
   "protocols/aave-v3",
   "protocols/uniswap-v3",
   "protocols/pendle",
   "protocols/lido",
   "protocols/hyperliquid",
-  "apps/cli",
-  "bindings",
+  "apps/api",
 ]
 resolver = "2"
 
@@ -41,3 +42,16 @@ ts-rs = { version = "11", features = ["indexmap-impl"] }
 
 [alias]
 ts = "test --features ts-bindings -p ank-accounting -p ank-protocol -p ank-exec -p ank-engine -p ank-oracle -p ank-risk -p ank-protocol-aave-v3 -p ank-protocol-uniswap-v3 -p ank-protocol-pendle -p ank-protocol-lido"
+
+[patch.crates-io]
+ank-accounting = { path = "core/accounting" }
+ank-protocol   = { path = "core/protocol" }
+ank-math       = { path = "core/math" }
+ank-common     = { path = "core/common" }
+ank-oracle     = { path = "core/oracle" }
+ank-exec       = { path = "core/exec" }
+ank-risk       = { path = "core/risk" }
+ank-replay     = { path = "core/replay" }
+ank-engine     = { path = "core/engine" }
+ank-agents     = { path = "core/agents" }
+ank-opt        = { path = "core/opt" }

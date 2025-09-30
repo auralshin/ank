@@ -8,9 +8,13 @@ anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 indexmap.workspace = true
+num-bigint = "0.4"
+num-traits = "0.2"
+num-integer = "0.1"
 ank-protocol = { path = "../../core/protocol" }
 ank-accounting = { path = "../../core/accounting" }
 ank-math = { path = "../../core/math" }
+ank-common = { path = "../../core/common" }
 ts-rs = { workspace = true, optional = true }
 
 [features]

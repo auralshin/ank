@@ -16,6 +16,7 @@ fn debt_units_non_decreasing_with_positive_rate() {
             liq_bonus_bps: 500,         // 5%
             protocol_fee_bps: 0,        // no protocol fee
         },
+        0,
     );
     let _ = p
         .execute(
