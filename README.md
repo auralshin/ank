@@ -1,4 +1,4 @@
-# ANK — Backtesting Engine (Aave + Lido + Pendle)
+# ANK — Backtesting Engine 
 
 A modular, deterministic **on-chain simulator** for building and backtesting execution **strategies** across protocols.
 Core ideas:
