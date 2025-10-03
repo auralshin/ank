@@ -290,10 +290,3 @@ This is a research/backtesting tool. It **does not** simulate all production ris
 ```bash
 TS_RS_EXPORT_DIR="$(pwd)/bindings/types" cargo ts
 ```
-
-
-# pattern: https://data.binance.vision/data/spot/monthly/klines/<SYMBOL>/1m/<SYMBOL>-1m-YYYY-MM.zip
-curl -L -o ETHUSDT-1m-2025-08.zip \
-  "https://data.binance.vision/data/spot/monthly/klines/ETHUSDT/1m/ETHUSDT-1m-2025-08.zip"
-
-https://public.bybit.com/spot/
