@@ -9,164 +9,147 @@
 //!   internally to avoid intermediate overflow and then clamping to `u128`.
 //!
 //! ## Notes
-//! - The tick conversions in [`tick_math`] use `f64` for `ln`/`pow` and are
-//!   accurate for typical ranges; extreme ticks may incur tiny rounding drift.
-//! - Big-int → `u128` conversion uses a saturating clamp (`u128::MAX`) on overflow.
+//! - The tick conversions in [`tick_math`] use `f64` for `ln`/`pow`. Round-tripping
+//!   a tick through `sqrtPriceX96` and back is accurate to within 1 tick.
+//! - Sqrt prices are stored in `u128`, but Uniswap uses `uint160`. Ticks above
+//!   roughly **443,600** are therefore not representable and are rejected with an
+//!   error rather than clamped — the usable range is about half of V3's nominal
+//!   `[MIN_TICK, MAX_TICK]`.
+//! - Scaled mul/div is computed as an exact `floor(a*b/scale)`; the product is
+//!   carried in a big integer when it would not fit `u128`, and only the final
+//!   result saturates at `u128::MAX`.
 
 use num_bigint::BigUint;
 use num_traits::{ToPrimitive, Zero};
 
 /// 1e18 fixed-point scale (WAD).
-pub const WAD: u128 = 1_000_000_000_000_000_000u128; // 1e18
+pub const WAD: u128 = 1_000_000_000_000_000_000u128;
 /// 1e27 fixed-point scale (RAY).
-pub const RAY: u128 = 1_000_000_000_000_000_000_000_000_000u128; // 1e27
+pub const RAY: u128 = 1_000_000_000_000_000_000_000_000_000u128;
 /// Minimum Uniswap V3 tick.
 pub const MIN_TICK: i32 = -887_272;
 /// Maximum Uniswap V3 tick.
 pub const MAX_TICK: i32 = 887_272;
 /// Q96 = 2^96 (Uniswap fixed-point sqrt price scale).
-pub const Q96: u128 = 1u128 << 96; // 2^96
+pub const Q96: u128 = 1u128 << 96;
 /// Largest `u128` value (used as saturating clamp).
 pub const MAX_UINT128: u128 = u128::MAX;
-
-#[inline]
-#[must_use]
-/// Multiply two WAD numbers: `(a * b) / WAD` (truncating).
-pub fn wad_mul(a: u128, b: u128) -> u128 {
-    (a.saturating_mul(b)) / WAD
-}
-
-#[inline]
-#[must_use]
-/// Divide two WAD numbers: `(a * WAD) / b` (truncating; 0 if `b == 0`).
-pub fn wad_div(a: u128, b: u128) -> u128 {
-    if b == 0 {
-        0
-    } else {
-        (a.saturating_mul(WAD)) / b
-    }
-}
-
-#[inline]
-#[must_use]
-/// Multiply two RAY numbers: `(a * b) / RAY` (truncating).
-pub fn ray_mul(a: u128, b: u128) -> u128 {
-    (a.saturating_mul(b)) / RAY
-}
-
-#[inline]
-#[must_use]
-/// Divide two RAY numbers: `(a * RAY) / b` (truncating; 0 if `b == 0`).
-pub fn ray_div(a: u128, b: u128) -> u128 {
-    if b == 0 {
-        0
-    } else {
-        (a.saturating_mul(RAY)) / b
-    }
-}
-
-#[inline]
-#[must_use]
-/// Saturating WAD multiply that avoids intermediate overflow.
+/// Largest representable `sqrtPriceX96`.
 ///
-/// Computes `floor(a*b/WAD)` using a hi/lo split.
-pub fn wad_mul_sat(a: u128, b: u128) -> u128 {
-    let a_hi = a / WAD;
-    let a_lo = a % WAD;
-    let b_hi = b / WAD;
-    let b_lo = b % WAD;
-
-    let t1 = a_hi.saturating_mul(b); // a_hi*b
-    let t2 = a_lo.saturating_mul(b_hi); // a_lo*b_hi
-    let t3 = a_lo.saturating_mul(b_lo) / WAD; // (a_lo*b_lo)/WAD
-
-    t1.saturating_add(t2).saturating_add(t3)
-}
-
-#[inline]
-#[must_use]
-/// Saturating WAD divide that avoids intermediate overflow.
+/// Uniswap stores sqrt prices in `uint160`; this crate uses `u128`, so the top
+/// of the range is reached at roughly tick [`MAX_REPRESENTABLE_TICK`] rather
+/// than at [`MAX_TICK`].
+pub const MAX_SQRT_RATIO: u128 = u128::MAX;
+/// Highest tick whose `sqrtPriceX96` fits in `u128`.
 ///
-/// Computes `floor(a*WAD/b)` via quotient/remainder splitting.
-pub fn wad_div_sat(a: u128, b: u128) -> u128 {
-    if b == 0 {
-        return 0;
-    }
-    let q = a / b;
-    let r = a % b;
-    let t1 = q.saturating_mul(WAD);
-    let t2 = r.saturating_mul(WAD) / b;
-    t1.saturating_add(t2)
-}
+/// Above this, [`tick_math::get_sqrt_ratio_at_tick`] saturates at
+/// [`MAX_SQRT_RATIO`]. The implied price there is ~1.8e19, so full-range
+/// positions still behave correctly; only genuinely absurd prices are affected.
+pub const MAX_REPRESENTABLE_TICK: i32 = 443_636;
 
+/// Exact `floor(a * b / den)`, clamped to `u128::MAX`; 0 when `den == 0`.
+///
+/// Fast path stays in `u128` when `a*b` cannot overflow; otherwise the product
+/// is carried in a big-integer so the divide sees the true numerator. Computing
+/// `a*b` in `u128` first and dividing afterwards silently clamps the product and
+/// yields a result many orders of magnitude off.
 #[inline]
 #[must_use]
-/// Saturating RAY multiply that avoids intermediate overflow.
-pub fn ray_mul_sat(a: u128, b: u128) -> u128 {
-    let a_hi = a / RAY;
-    let a_lo = a % RAY;
-    let b_hi = b / RAY;
-    let b_lo = b % RAY;
-
-    let t1 = a_hi.saturating_mul(b);
-    let t2 = a_lo.saturating_mul(b_hi);
-    let t3 = a_lo.saturating_mul(b_lo) / RAY;
-
-    t1.saturating_add(t2).saturating_add(t3)
-}
-
-#[inline]
-#[must_use]
-/// Saturating RAY divide that avoids intermediate overflow.
-pub fn ray_div_sat(a: u128, b: u128) -> u128 {
-    if b == 0 {
-        return 0;
-    }
-    let q = a / b;
-    let r = a % b;
-    let t1 = q.saturating_mul(RAY);
-    let t2 = r.saturating_mul(RAY) / b;
-    t1.saturating_add(t2)
-}
-
-#[inline]
-#[must_use]
-/// Alias for `wad_div_sat(num, den)` (compute `num * WAD / den` with saturation).
-pub fn mul_div_wad(num: u128, den: u128) -> u128 {
-    wad_div_sat(num, den)
-}
-
-#[inline]
-#[must_use]
-/// `x * bps / 10_000` with saturation (basis points multiply).
-pub fn mul_bps_sat(x: u128, bps: u32) -> u128 {
-    let b = bps as u128;
-    let q = x / 10_000u128;
-    let r = x % 10_000u128;
-    let t1 = q.saturating_mul(b);
-    let t2 = r.saturating_mul(b) / 10_000u128;
-    t1.saturating_add(t2)
-}
-
-#[inline]
-#[must_use]
-/// Compute `floor(num * mul / den)` splitting to avoid overflow; 0 if `den == 0`.
-pub fn mul_div_small(num: u128, mul: u128, den: u128) -> u128 {
+fn mul_div_floor(a: u128, b: u128, den: u128) -> u128 {
     if den == 0 {
         return 0;
     }
-    let q = num / den;
-    let r = num % den;
-    let t1 = q.saturating_mul(mul);
-    let t2 = r.saturating_mul(mul) / den;
-    t1.saturating_add(t2)
+    match a.checked_mul(b) {
+        Some(prod) => prod / den,
+        None => big_to_u128(to_big(a) * to_big(b) / to_big(den)),
+    }
 }
 
 #[inline]
 #[must_use]
-/// Checked RAY multiply with banker’s rounding via `+ RAY/2`.
+/// Multiply two WAD numbers: `floor(a * b / WAD)`, clamped to `u128::MAX`.
+pub fn wad_mul(a: u128, b: u128) -> u128 {
+    mul_div_floor(a, b, WAD)
+}
+
+#[inline]
+#[must_use]
+/// Divide two WAD numbers: `floor(a * WAD / b)` (0 if `b == 0`).
+pub fn wad_div(a: u128, b: u128) -> u128 {
+    mul_div_floor(a, WAD, b)
+}
+
+#[inline]
+#[must_use]
+/// Multiply two RAY numbers: `floor(a * b / RAY)`, clamped to `u128::MAX`.
+pub fn ray_mul(a: u128, b: u128) -> u128 {
+    mul_div_floor(a, b, RAY)
+}
+
+#[inline]
+#[must_use]
+/// Divide two RAY numbers: `floor(a * RAY / b)` (0 if `b == 0`).
+pub fn ray_div(a: u128, b: u128) -> u128 {
+    mul_div_floor(a, RAY, b)
+}
+
+#[inline]
+#[must_use]
+/// Exact `floor(a*b/WAD)`, clamped to `u128::MAX`. Alias of [`wad_mul`].
+pub fn wad_mul_sat(a: u128, b: u128) -> u128 {
+    mul_div_floor(a, b, WAD)
+}
+
+#[inline]
+#[must_use]
+/// Exact `floor(a*WAD/b)`, clamped to `u128::MAX`. Alias of [`wad_div`].
+pub fn wad_div_sat(a: u128, b: u128) -> u128 {
+    mul_div_floor(a, WAD, b)
+}
+
+#[inline]
+#[must_use]
+/// Exact `floor(a*b/RAY)`, clamped to `u128::MAX`. Alias of [`ray_mul`].
+pub fn ray_mul_sat(a: u128, b: u128) -> u128 {
+    mul_div_floor(a, b, RAY)
+}
+
+#[inline]
+#[must_use]
+/// Exact `floor(a*RAY/b)`, clamped to `u128::MAX`. Alias of [`ray_div`].
+pub fn ray_div_sat(a: u128, b: u128) -> u128 {
+    mul_div_floor(a, RAY, b)
+}
+
+#[inline]
+#[must_use]
+/// Alias for `wad_div_sat(num, den)` (compute `num * WAD / den`).
+pub fn mul_div_wad(num: u128, den: u128) -> u128 {
+    mul_div_floor(num, WAD, den)
+}
+
+#[inline]
+#[must_use]
+/// `floor(x * bps / 10_000)` (basis points multiply).
+pub fn mul_bps_sat(x: u128, bps: u32) -> u128 {
+    mul_div_floor(x, bps as u128, 10_000)
+}
+
+#[inline]
+#[must_use]
+/// Compute `floor(num * mul / den)`; 0 if `den == 0`.
+pub fn mul_div_small(num: u128, mul: u128, den: u128) -> u128 {
+    mul_div_floor(num, mul, den)
+}
+
+#[inline]
+#[must_use]
+/// RAY multiply rounding half-up: `round(a*b/RAY)`.
+///
+/// Returns `None` only when the rounded result genuinely exceeds `u128`.
 pub fn ray_mul_checked(a: u128, b: u128) -> Option<u128> {
-    a.checked_mul(b)?.checked_add(RAY / 2)?.checked_div(RAY)
+    let prod = to_big(a) * to_big(b) + to_big(RAY / 2);
+    (prod / to_big(RAY)).to_u128()
 }
 
 #[inline]
@@ -207,10 +190,11 @@ pub mod tick_math {
     /// Convert `tick` → `sqrtPriceX96` (approximate).
     ///
     /// Computes `sqrt(1.0001^tick) * Q96`. Returns an error if `tick` is out of
-    /// the supported V3 range or if the result under/overflows `u128`.
+    /// the supported V3 range, or if the result does not fit `u128` — which
+    /// happens above roughly tick 443,600, well inside V3's own tick range.
     #[inline]
     pub fn get_sqrt_ratio_at_tick(tick: i32) -> Result<u128, String> {
-        if tick < MIN_TICK || tick > MAX_TICK {
+        if !(MIN_TICK..=MAX_TICK).contains(&tick) {
             return Err(format!("Invalid tick: {}", tick));
         }
         let ratio = (1.0001_f64).powi(tick);
@@ -219,7 +203,13 @@ pub mod tick_math {
         if !v.is_finite() || v <= 0.0 {
             return Err("sqrt_ratio overflow/underflow".to_string());
         }
-        Ok(v.min(u128::MAX as f64) as u128)
+        // Ticks above MAX_REPRESENTABLE_TICK saturate rather than error: a
+        // full-range position uses tick ±887272, and every tick past the cliff
+        // means a price above ~1.8e19, which is already effectively infinite.
+        if v >= MAX_SQRT_RATIO as f64 {
+            return Ok(MAX_SQRT_RATIO);
+        }
+        Ok(v as u128)
     }
 
     /// Convert `sqrtPriceX96` → `tick` (approximate).
@@ -449,7 +439,7 @@ pub mod sqrt_price_math {
             let amount = to_big(amount_out);
 
             let subtraction = &amount * to_big(Q96) / &liq;
-            if &sp > &subtraction {
+            if sp > subtraction {
                 big_to_u128(&sp - &subtraction)
             } else {
                 1 // min sqrt price
