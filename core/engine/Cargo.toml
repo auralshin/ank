@@ -15,5 +15,5 @@ ank-protocol = { path = "../protocol" }
 ts-rs = { workspace = true, optional = true }
 
 [features]
-ts-bindings = ["dep:ts-rs"]
+ts-bindings = ["dep:ts-rs", "ank-accounting/ts-bindings", "ank-exec/ts-bindings", "ank-protocol/ts-bindings"]
 fees = []

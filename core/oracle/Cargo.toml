@@ -12,5 +12,8 @@ ank-accounting = { path = "../accounting" }
 ank-common = { path = "../common" }
 ts-rs = { workspace = true, optional = true }
 
+[dev-dependencies]
+tempfile = "3"
+
 [features]
-ts-bindings = ["dep:ts-rs"]
+ts-bindings = ["dep:ts-rs", "ank-accounting/ts-bindings", "ank-common/ts-bindings"]

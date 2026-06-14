@@ -26,7 +26,7 @@ use ts_rs::TS;
 /// Floating-point WAD scale (`1e18`) for conversions.
 const WAD_F64: f64 = 1e18;
 /// Default ticks per year when timestamps are absent (1s ticks × 365d).
-const TICKS_PER_YEAR: f64 = 31_536_000.0; // assume 1s per tick (365d)
+const TICKS_PER_YEAR: f64 = 31_536_000.0;
 /// Seconds per day.
 const SECS_PER_DAY: u64 = 86_400;
 /// Days per (civil) year used for annualization.
@@ -74,10 +74,6 @@ pub struct RiskAccumulator {
     first_ts: Option<u64>,
     last_ts: Option<u64>,
 }
-
-// ------------------------------
-// JSON/TS-FACING SUMMARY (newtypes)
-// ------------------------------
 
 /// Compact summary produced by [`RiskAccumulator::finalize`].
 ///
@@ -174,7 +170,6 @@ impl RiskAccumulator {
             self.max_hf_bps.max(hf_bps)
         };
 
-        // Initialize equity series bounds
         if self.n == 1 {
             self.initial_net_e18 = net_value_e18;
             self.last_net_e18 = net_value_e18;
@@ -184,7 +179,6 @@ impl RiskAccumulator {
             return 0;
         }
 
-        // Drawdown tracking
         if net_value_e18 > self.running_peak_e18 {
             self.running_peak_e18 = net_value_e18;
         }
@@ -219,7 +213,6 @@ impl RiskAccumulator {
             self.wins += 1;
         }
 
-        // advance equity state
         self.last_net_e18 = net_value_e18;
         self.terminal_net_e18 = net_value_e18;
 
@@ -233,7 +226,6 @@ impl RiskAccumulator {
     #[inline]
     #[must_use]
     pub fn finalize(&self) -> RiskSummary {
-        // Per-tick stdev
         let stdev_per_tick = if self.ret_n > 1 {
             (self.ret_m2 / ((self.ret_n - 1) as f64)).sqrt()
         } else {
@@ -424,7 +416,6 @@ impl RiskAccumulatorUsd {
         let ts_sec: u64 = if ts > 100_000_000_000 { ts / 1000 } else { ts };
         let usd = (net_value_e18 as f64) / WAD_F64;
 
-        // ticks / time window
         self.ticks += 1;
         if self.first_ts.is_none() {
             self.first_ts = Some(ts_sec);
@@ -435,7 +426,6 @@ impl RiskAccumulatorUsd {
         }
         self.terminal_usd = usd;
 
-        // HF extrema
         if self.ticks == 1 {
             self.min_hf_bps = hf_bps;
             self.max_hf_bps = hf_bps;
@@ -462,13 +452,11 @@ impl RiskAccumulatorUsd {
                 self.day_close_usd = usd;
             }
             Some(d) if d == day_key => {
-                // same day, update close
                 self.day_close_usd = usd;
             }
             Some(prev) => {
                 // day rolled → finalize previous day
                 self.daily_close(prev, self.day_close_usd);
-                // reset for new day
                 self.cur_day = Some(day_key);
                 self.day_close_usd = usd;
             }
@@ -478,7 +466,6 @@ impl RiskAccumulatorUsd {
     }
 
     fn daily_close(&mut self, day_key: u64, close_usd: f64) {
-        // compute daily return vs previous day close
         if let Some(prev) = self.prev_day_close_usd {
             let r = if prev > 0.0 {
                 (close_usd / prev) - 1.0
@@ -519,7 +506,6 @@ impl RiskAccumulatorUsd {
         }
         let days = self.daily_closes.len() as u64;
 
-        // stats (log returns)
         let (mean_log, std_log) = mean_std(&log_rets);
         let downside_log = std_downside(&log_rets); // downside std of negative log rets (vs 0)
         let vol_annual = std_log * DAYS_PER_YEAR.sqrt();
@@ -534,7 +520,6 @@ impl RiskAccumulatorUsd {
             0.0
         };
 
-        // PnL horizon (years from timestamps)
         let initial = self.initial_usd.unwrap_or(0.0);
         let terminal = self.terminal_usd;
 
@@ -551,7 +536,6 @@ impl RiskAccumulatorUsd {
             _ => 0.0,
         };
 
-        // Time-based APR/APY
         let (apr, apy) = if years > 0.0 && initial > 0.0 && terminal > 0.0 {
             let ln_total = (terminal / initial).ln(); // cumulative log return
             let apr = total_ret / years; // linearized
@@ -587,8 +571,6 @@ impl RiskAccumulatorUsd {
         }
     }
 }
-
-// helpers for USD/daily stats
 
 #[inline]
 fn mean_std(xs: &[f64]) -> (f64, f64) {
@@ -735,7 +717,6 @@ pub fn compute_uniswap_values_from_views(
         (sp * sp * 1e18) as u128
     };
 
-    // If explicit prices are supplied, you may override here (optional):
     let token0_price_e18 = uniswap_market
         .get("token0_price_e18")
         .map(parse_units)
@@ -781,11 +762,10 @@ pub fn compute_uniswap_values_from_views(
             };
 
             // Value in USD e18
-            let v0 = wad_mul(amt0, token0_price_e18); // e18
-            let v1 = wad_mul(amt1, token1_price_e18); // e18
+            let v0 = wad_mul(amt0, token0_price_e18);
+            let v1 = wad_mul(amt1, token1_price_e18);
             liquidity_val = liquidity_val.saturating_add(v0).saturating_add(v1);
 
-            // Fees (use fees_owed_* names from your Position)
             let f0 = pos
                 .get("fees_owed_0")
                 .and_then(|v| v.as_str())

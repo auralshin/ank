@@ -8,17 +8,17 @@ repository = "https://github.com/auralshin/ank"
 readme = "../../README.md"
 
 [dependencies]
-ank-accounting = { version = "0.1.0" }
-ank-protocol  = { version = "0.1.0" }
-ank-math      = { version = "0.1.0" }
-ank-common    = { version = "0.1.0" }
-ank-oracle    = { version = "0.1.0" }
-ank-exec      = { version = "0.1.0" }
-ank-risk      = { version = "0.1.0" }
-ank-replay    = { version = "0.1.0" }
-ank-engine    = { version = "0.1.0" }
-ank-agents    = { version = "0.1.0" }
-ank-opt       = { version = "0.1.0" }
+ank-accounting = { version = "0.1.0", path = "../accounting" }
+ank-protocol  = { version = "0.1.0", path = "../protocol" }
+ank-math      = { version = "0.1.0", path = "../math" }
+ank-common    = { version = "0.1.0", path = "../common" }
+ank-oracle    = { version = "0.1.0", path = "../oracle" }
+ank-exec      = { version = "0.1.0", path = "../exec" }
+ank-risk      = { version = "0.1.0", path = "../risk" }
+ank-replay    = { version = "0.1.0", path = "../replay" }
+ank-engine    = { version = "0.1.0", path = "../engine" }
+ank-agents    = { version = "0.1.0", path = "../agents" }
+ank-opt       = { version = "0.1.0", path = "../opt" }
 
 [features]
 default = []

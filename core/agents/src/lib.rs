@@ -212,6 +212,12 @@ pub struct AbmRunner {
     pub builder: Box<dyn BlockBuilder>,
 }
 
+impl Default for AbmRunner {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl AbmRunner {
     /// Create an empty runner with [`MevBlockBuilder`] as default builder.
     pub fn new() -> Self {
@@ -242,19 +248,17 @@ impl AbmRunner {
 
     /// Run one ABM tick: all agents act at the same timestamp.
     pub fn tick(&mut self, engine: &mut Engine) -> Result<()> {
-        // Build a read-only world snapshot
         let world = WorldView::from_engine(engine);
         let ctx = EngineCtx {
             ts: engine.ts,
             step_idx: engine.step_idx,
         };
 
-        // Let every agent plan
         let mut planned: Vec<PlannedTx> = Vec::with_capacity(self.agents.len().saturating_mul(4));
 
         for (idx, a) in self.agents.iter_mut().enumerate() {
             let stride = a.stride().max(1);
-            if (ctx.step_idx % stride) != 0 {
+            if !ctx.step_idx.is_multiple_of(stride) {
                 continue;
             }
 
@@ -266,7 +270,6 @@ impl AbmRunner {
                 info!("agent '{}' planned {} tx(s)", a.name(), v.len());
             }
 
-            // Stamp deterministic tie-breakers
             for (seq, mut p) in v.into_iter().enumerate() {
                 p.agent_idx = idx as u32;
                 p.seq = seq as u32;
@@ -274,7 +277,6 @@ impl AbmRunner {
             }
         }
 
-        // Assemble bundles via block builder
         let bundles_by_user = self.builder.build(ctx, planned);
 
         // Execute all bundles at the SAME tick
@@ -303,7 +305,7 @@ impl Agent for NoiseTraderAgent {
     }
     fn step(&mut self, ctx: EngineCtx, _world: &WorldView) -> Vec<PlannedTx> {
         // Minimal deterministic “noise”: alternate directions each tick
-        let zero_for_one = (ctx.step_idx % 2) == 0;
+        let zero_for_one = ctx.step_idx.is_multiple_of(2);
         let tx = Tx {
             to: self.target.clone(),
             action: dex_actions::swap_exact_in(zero_for_one, self.mean_notional_e18, 0),

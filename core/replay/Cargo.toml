@@ -13,5 +13,8 @@ ank-accounting = { path = "../accounting" }
 ank-protocol = { path = "../protocol" }
 ts-rs = { workspace = true, optional = true }
 
+[dev-dependencies]
+tempfile = "3"
+
 [features]
 ts-bindings = ["dep:ts-rs"]

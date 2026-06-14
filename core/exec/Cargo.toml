@@ -13,4 +13,4 @@ ank-accounting = { path = "../accounting" }
 ts-rs = { workspace = true, optional = true }
 
 [features]
-ts-bindings = ["dep:ts-rs"]
+ts-bindings = ["dep:ts-rs", "ank-protocol/ts-bindings", "ank-accounting/ts-bindings"]

@@ -89,11 +89,17 @@ pub struct EngineMetrics {
     pub txs_executed: u64,
     /// Txs rejected at **precharge** (fees shortfall).
     pub txs_rejected_gas: u64,
+    /// Txs that failed for any other reason (e.g. a protocol rejecting the action).
+    pub txs_failed: u64,
 }
 impl EngineMetrics {
     /// Increment gas-rejected tx counter.
     pub fn inc_tx_rejected_gas(&mut self) {
         self.txs_rejected_gas = self.txs_rejected_gas.saturating_add(1);
+    }
+    /// Increment non-gas failure counter.
+    pub fn inc_tx_failed(&mut self) {
+        self.txs_failed = self.txs_failed.saturating_add(1);
     }
 }
 
@@ -134,17 +140,6 @@ impl Engine {
         self.fees = f;
     }
 
-    /// Resolve gas price (gwei) for a given timestamp.
-    #[cfg(feature = "fees")]
-    #[inline]
-    fn gas_price_gwei_at(&self, ts: Timestamp) -> u64 {
-        match self.fees.as_ref().map(|c| &c.price) {
-            Some(GasPricePolicy::FixedGwei(g)) => *g,
-            Some(GasPricePolicy::Callback(cb)) => (cb)(ts),
-            None => 0,
-        }
-    }
-
     /// Mutable access to a user's balances (creates an empty wallet if missing).
     #[inline]
     pub fn balances_mut(&mut self, user: UserId) -> &mut Balances {
@@ -159,15 +154,6 @@ impl Engine {
     #[inline]
     pub fn balances_ref(&self, user: UserId) -> Option<&Balances> {
         self.portfolios.get(&user)
-    }
-
-    /// Compute fee in **1e18** units from `gas` at `ts`.
-    #[cfg(feature = "fees")]
-    fn fee_from_gas(&self, ts: Timestamp, gas: u64) -> u128 {
-        let price_gwei = self.gas_price_gwei_at(ts) as u128; // gwei
-        (gas as u128)
-            .saturating_mul(price_gwei)
-            .saturating_mul(1_000_000_000u128) // gwei → wei (1e9)
     }
 
     /// Execute a bundle in **best-effort** mode using the `exec` callback API.
@@ -189,6 +175,10 @@ impl Engine {
             let fees = &self.fees;
             let metrics = &mut self.metrics;
 
+            // Set only by the precharge path, so a protocol revert is not
+            // miscounted as a gas shortfall.
+            let mut gas_rejected = false;
+
             let mut cb =
                 |stage: ExecStage, _tx: &Tx, out: Option<&ExecOutcome>| -> anyhow::Result<()> {
                     #[cfg(feature = "fees")]
@@ -196,7 +186,6 @@ impl Engine {
 
                     match stage {
                         ExecStage::PreTx => {
-                            // Optional precharge if gas_limit is provided.
                             #[cfg(feature = "fees")]
                             if let (Some(cfg), Some(limit)) = (cfg, tx.gas_limit) {
                                 let price_gwei = match &cfg.price {
@@ -211,6 +200,7 @@ impl Engine {
                                 let w = portfolios.entry(user).or_default();
                                 let have = w.get(cfg.gas_token);
                                 if matches!(cfg.on_shortfall, OnShortfall::RejectTx) && have < pre {
+                                    gas_rejected = true;
                                     return Err(anyhow::anyhow!(
                                         "gas precharge shortfall: need {}, have {}",
                                         pre,
@@ -268,10 +258,15 @@ impl Engine {
                     }
                 };
 
-            match ank_exec::execute_tx_with_cb(protocols, ts, user, tx, &mut cb) {
+            let res = ank_exec::execute_tx_with_cb(protocols, ts, user, tx, &mut cb);
+            match res {
                 Ok(out) => outs.push(out),
                 Err(_e) => {
-                    metrics.inc_tx_rejected_gas();
+                    if gas_rejected {
+                        metrics.inc_tx_rejected_gas();
+                    } else {
+                        metrics.inc_tx_failed();
+                    }
                     continue;
                 }
             }

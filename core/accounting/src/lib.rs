@@ -16,7 +16,7 @@
 //! Apply a delta to balances:
 //! ```rust
 //! use indexmap::IndexMap;
-//! use your_crate_name::{Balances, BalancesDelta, TokenId}; // replace with actual crate name
+//! use ank_accounting::{Balances, BalancesDelta, TokenId};
 //!
 //! let mut bal = Balances(IndexMap::new());
 //! let usdc = TokenId(1);
@@ -100,7 +100,7 @@ impl Balances {
     ///
     /// ```
     /// # use indexmap::IndexMap;
-    /// # use your_crate_name::{Balances, TokenId}; // replace with actual crate name
+    /// # use ank_accounting::{Balances, TokenId};
     /// let mut b = Balances(IndexMap::new());
     /// let eth = TokenId(0);
     /// assert_eq!(b.get(eth), 0);
@@ -115,7 +115,7 @@ impl Balances {
     ///
     /// ```
     /// # use indexmap::IndexMap;
-    /// # use your_crate_name::{Balances, TokenId}; // replace with actual crate name
+    /// # use ank_accounting::{Balances, TokenId};
     /// let mut b = Balances(IndexMap::new());
     /// b.set(TokenId(7), 1_000);
     /// assert_eq!(b.get(TokenId(7)), 1_000);
@@ -133,14 +133,13 @@ impl Balances {
     ///
     /// ```
     /// # use indexmap::IndexMap;
-    /// # use your_crate_name::{Balances, BalancesDelta, TokenId}; // replace with actual crate name
+    /// # use ank_accounting::{Balances, BalancesDelta, TokenId};
     /// let t = TokenId(1);
     /// let mut b = Balances(IndexMap::new());
     /// b.set(t, 10);
     ///
-    /// // +5 then -20 (saturates at 0)
+    /// // Subtracting more than the balance saturates at 0 rather than wrapping.
     /// let mut d = IndexMap::new();
-    /// d.insert(t, 5);
     /// d.insert(t, -20);
     /// b.apply_delta(&BalancesDelta(d)).unwrap();
     ///
