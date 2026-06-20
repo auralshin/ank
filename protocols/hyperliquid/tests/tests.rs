@@ -683,8 +683,14 @@ fn test_insufficient_margin_scenarios() {
         let margin_ratio: u32 = alice_view["margin_ratio_bps"].as_u64().unwrap() as u32;
         assert!(margin_ratio > 0, "Should have positive margin ratio");
     } else {
-        // Expected in many parameter settings: insufficient post-trade margin
-        assert!(true);
+        // Rejected for insufficient post-trade margin: the order must have left
+        // no position behind, otherwise the failure was not atomic.
+        let alice_view = hl.view_user(alice);
+        assert_eq!(
+            alice_view["pos_base_e18"].as_str().unwrap(),
+            "0",
+            "a rejected order must not open a position"
+        );
     }
 
     // Withdrawal that would violate margin requirements should fail if a position exists

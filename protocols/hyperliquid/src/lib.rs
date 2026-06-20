@@ -3,7 +3,7 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 use ank_accounting::{Timestamp, TokenId, UserId};
-use ank_math::{mul_bps_sat, mul_div_small, mul_div_wad, ray_mul_sat, wad_mul, wad_mul_sat, WAD};
+use ank_math::{mul_bps_sat, mul_div_small, mul_div_wad, ray_mul_sat, wad_mul_sat};
 use ank_protocol::{Action, Event, ExecOutcome, Protocol};
 
 #[cfg(feature = "ts-bindings")]
@@ -180,11 +180,6 @@ impl Hyperliquid {
             self.cfg.maint_margin_bps,
             pos_base_e18,
         )
-    }
-
-    #[inline]
-    fn fee_on_notional_e18(&self, notional_e18: u128) -> u128 {
-        mul_bps_sat(notional_e18, self.cfg.taker_fee_bps)
     }
 
     /// Apply symmetric funding between longs and shorts conserving total margin.

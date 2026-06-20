@@ -162,11 +162,7 @@ impl Pendle {
     // ==============================
 
     fn ttm_secs(&self, ts: Timestamp) -> f64 {
-        let ttm = if ts >= self.cfg.maturity_ts {
-            0
-        } else {
-            self.cfg.maturity_ts - ts
-        };
+        let ttm = self.cfg.maturity_ts.saturating_sub(ts);
         ttm as f64
     }
 

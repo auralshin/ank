@@ -61,10 +61,10 @@ impl Reserve {
             self.variable_borrow_index_ray = 1000000000000000000000000000;
         }
         let one_plus_b = RAY.saturating_add(self.cfg.variable_rate_ray_per_tick);
-        let b_factor = ray_pow(one_plus_b, dt as u64);
+        let b_factor = ray_pow(one_plus_b, dt);
         self.variable_borrow_index_ray = ray_mul(self.variable_borrow_index_ray, b_factor);
         let one_plus_l = one_plus_b;
-        let l_factor = ray_pow(one_plus_l, dt as u64);
+        let l_factor = ray_pow(one_plus_l, dt);
         self.liquidity_index_ray = ray_mul(self.liquidity_index_ray, l_factor);
         self.last_update_ts = ts;
     }
@@ -598,7 +598,6 @@ impl Protocol for AaveV3 {
                             .reserves
                             .get(&t)
                             .ok_or_else(|| anyhow::anyhow!("unknown token"))?;
-                        print!("r={:?}\n", r);
                         let add_scaled = ray_div(amount, r.liquidity_index_ray);
 
                         {
