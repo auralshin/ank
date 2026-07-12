@@ -12,7 +12,7 @@ use serde_json::json;
 use crate::mock_subgraph::{MockSubgraphProvider, UserPositionData};
 use crate::registry::build_registry;
 use crate::types::*;
-use crate::uniswap_strategy::create_uniswap_strategy;
+use crate::uniswap_strategy::UniswapStrategyRegistry;
 
 // Helper functions for consistent USD/e18 conversion
 #[inline]
@@ -44,7 +44,6 @@ pub fn encode_sqrt_price_x96_from_human_price(
     let exp = (dec1 as i32) - (dec0 as i32);
     let price_raw = price_1_per_0_human * 10f64.powi(exp);
     let sqrtp = price_raw.sqrt();
-    // Q96 is u128 = 2^96
     ((sqrtp * (Q96 as f64)).floor()) as u128
 }
 
@@ -63,14 +62,33 @@ pub fn align_tick(tick: i32, spacing: i32) -> i32 {
 
 pub async fn run_uniswap_backtest(req: UniswapBacktestRequest) -> Result<UniswapBacktestResponse> {
     // Run the CPU-bound work in a blocking thread
-    tokio::task::spawn_blocking(move || run_uniswap_backtest_sync(req))
-        .await
-        .map_err(|e| anyhow!("Task join error: {}", e))?
+    tokio::task::spawn_blocking(move || {
+        run_uniswap_backtest_sync(req, &UniswapStrategyRegistry::new())
+    })
+    .await
+    .map_err(|e| anyhow!("Task join error: {}", e))?
 }
 
-fn run_uniswap_backtest_sync(req: UniswapBacktestRequest) -> Result<UniswapBacktestResponse> {
-    // 1) Build initial state similar to backtest.rs
-    let registry = build_registry();
+/// Run a Uniswap backtest, resolving [`UniswapStrategyConfig::Custom`] through
+/// `strategies`. Entry point for embedders with their own strategies.
+pub fn run_uniswap_backtest_with(
+    req: UniswapBacktestRequest,
+    strategies: &UniswapStrategyRegistry,
+) -> Result<UniswapBacktestResponse> {
+    run_uniswap_backtest_sync(req, strategies)
+}
+
+fn run_uniswap_backtest_sync(
+    req: UniswapBacktestRequest,
+    strategies: &UniswapStrategyRegistry,
+) -> Result<UniswapBacktestResponse> {
+    // Uniswap fee tiers are in 1e-6 units (3000 = 0.30%); the pool wants bps.
+    let registry = build_registry(Some(ank_protocol_uniswap_v3::PoolConfig {
+        token0: TokenId(req.pool_config.token0),
+        token1: TokenId(req.pool_config.token1),
+        fee_bps: (req.pool_config.fee_tier / 100) as u16,
+        tick_spacing: req.pool_config.tick_spacing,
+    }));
 
     let mut portfolios = IndexMap::new();
     let mut b = Balances::default();
@@ -84,64 +102,33 @@ fn run_uniswap_backtest_sync(req: UniswapBacktestRequest) -> Result<UniswapBackt
 
     let user_id = req.user;
 
-    // Resolve token ids (e.g., WETH/USDC) from request tokens map
     let token0_id = TokenId(*req.tokens.get("WETH").unwrap_or(&req.pool_config.token0));
     let token1_id = TokenId(*req.tokens.get("USDC").unwrap_or(&req.pool_config.token1));
 
-    // 2) Check Uniswap protocol exists and initialize pool price
     if !engine.protocols.contains_key("uniswap-v3") {
         return Err(anyhow!("Uniswap V3 protocol not found in registry"));
     }
 
-    // 3) Initialize pool to correct price ($3000) before simulation starts
-
-    // 3) Initialize risk accumulator following AAVE pattern
     let mut risk_accumulator = RiskAccumulator::default();
 
-    // 4) Initialize market data provider based on configuration
-    // This will use real subgraph data, price feeds, or mock data based on config
     let mut market_data_provider =
         create_market_data_provider(req.market_data_config.clone(), req.start_ts, req.end_ts)?;
 
-    // 5) Track initial portfolio value for IL calculations
+    // Track initial portfolio value for IL calculations
     let initial_token0_balance = req.initial_wallet.get(&token0_id.0).copied().unwrap_or(0);
     let initial_token1_balance = req.initial_wallet.get(&token1_id.0).copied().unwrap_or(0);
 
-    // Initialize pool price to correct value before the loop
-    if let Some(proto) = engine.protocols.get_mut("uniswap-v3") {
-        let market_mid = match &req.market_data_config {
-            MarketDataConfig::Mock { base_price, .. } => *base_price,
-            // Fallback when using other sources
-            _ => 3000.0,
-        };
+    // The pool's fee tier, tick spacing and tokens are set when the registry is
+    // built. Its price comes from the bootstrap liquidity ratio; `uniswap-v3`
+    // has no `initialize_pool` action, so there is nothing to send here.
 
-        let sqrt_init = encode_sqrt_price_x96_from_human_price(market_mid, 18, 6);
-
-        // Initialize the pool with the correct sqrtPriceX96
-        let _ = proto.execute(
-            req.start_ts,
-            req.user,
-            Action::Custom(json!({
-                "kind": "initialize_pool",
-                "token0": req.pool_config.token0,
-                "token1": req.pool_config.token1,
-                "fee_tier": req.pool_config.fee_tier,
-                "sqrt_price_x96": sqrt_init.to_string()
-            })),
-        );
-
-        tracing::info!(price_usd = market_mid, sqrt_price_x96 = %sqrt_init, "initialized uniswap-v3 pool");
-    }
-
-    // 5) Run simulation
     let span = req.end_ts.saturating_sub(req.start_ts);
-    let time_step = std::cmp::max(1, (span + req.steps - 1) / req.steps);
+    let time_step = std::cmp::max(1, span.div_ceil(req.steps));
     let mut snapshots = Vec::new();
     let mut step_results = Vec::new();
     let mut did_provide_liquidity = false; // Track to prevent re-minting every tick
 
-    // Instantiate chosen Uniswap strategy (supports V4Hook, Bunni, Kyber, etc.)
-    let mut strategy = create_uniswap_strategy(&req.strategy);
+    let mut strategy = strategies.create(&req.strategy)?;
     let mut last_rebalance_ts: Option<u64> = None;
     // v4-hook valuation shim: dynamic fee scale (1.0 = baseline v3 fee accrual)
     let mut fee_scale: f64 = 1.0;
@@ -152,7 +139,6 @@ fn run_uniswap_backtest_sync(req: UniswapBacktestRequest) -> Result<UniswapBackt
     for step in 0..req.steps {
         let current_time = req.start_ts + step * time_step;
 
-        // Generate market data using the configured provider
         let market_data = market_data_provider.get_market_data(current_time, None)?;
 
         // Execute strategy outside the planner to construct desired transactions
@@ -270,7 +256,6 @@ fn run_uniswap_backtest_sync(req: UniswapBacktestRequest) -> Result<UniswapBackt
                         };
                     }
 
-                    // Route to uniswap-v3 protocol
                     pending_bundles.push(TxBundle {
                         txs: vec![Tx {
                             to: "uniswap-v3".to_string(),
@@ -319,7 +304,6 @@ fn run_uniswap_backtest_sync(req: UniswapBacktestRequest) -> Result<UniswapBackt
             }
         }
 
-        // If we have pending bundles from the high-level strategy path, execute them this tick
         if !pending_bundles.is_empty() {
             let mut dispatched = false;
             let mut planner = |_ctx: EngineCtx,
@@ -365,7 +349,7 @@ fn run_uniswap_backtest_sync(req: UniswapBacktestRequest) -> Result<UniswapBackt
 
             if position_count > 0 {
                 if let Some(positions) = uniswap_user.get("positions").and_then(|p| p.as_array()) {
-                    if let Some(pos) = positions.get(0) {
+                    if let Some(pos) = positions.first() {
                         let liquidity =
                             pos.get("liquidity").and_then(|l| l.as_str()).unwrap_or("0");
                         let tick_lower =
@@ -415,13 +399,11 @@ fn run_uniswap_backtest_sync(req: UniswapBacktestRequest) -> Result<UniswapBackt
         // Apply v4-hook valuation shim: scale fees by dynamic fee factor
         let protocol_fees_e18 = ((protocol_fees_e18_raw as f64) * fee_scale) as u128;
 
-        // Convert wallet to e18 and sum with protocol value
         let wallet_usd_e18 = usd_to_e18(wallet_usd_f);
         let total_usd_e18 = wallet_usd_e18
             .saturating_add(protocol_liquidity_val_e18)
             .saturating_add(protocol_fees_e18);
 
-        // Debug output
         tracing::debug!(
             "step {}: wallet=${:.2}, wallet_e18={}, liq_e18={}, total_e18={}",
             step,
@@ -440,7 +422,6 @@ fn run_uniswap_backtest_sync(req: UniswapBacktestRequest) -> Result<UniswapBackt
         let hodl_value_usd = (initial_token0_balance as f64 / 1e18) * current_eth_price
             + (initial_token1_balance as f64 / 1e18);
 
-        // IL = HODL value - actual portfolio value (both at current price)
         let il_usd = hodl_value_usd - portfolio_value_usd;
         let il_percentage = if hodl_value_usd > 0.0 {
             (il_usd / hodl_value_usd) * 100.0
@@ -448,14 +429,12 @@ fn run_uniswap_backtest_sync(req: UniswapBacktestRequest) -> Result<UniswapBackt
             0.0
         };
 
-        // Calculate position delta (change from last step)
         let position_delta_usd = portfolio_value_usd
             - step_results
                 .last()
                 .map(|r: &UniswapStepResult| r.portfolio_value_usd)
                 .unwrap_or(0.0);
 
-        // Debug output for first few steps
         if step < 3 {
             tracing::debug!(
                 step,
@@ -475,7 +454,6 @@ fn run_uniswap_backtest_sync(req: UniswapBacktestRequest) -> Result<UniswapBackt
         // Update risk accumulator with e18 values (no extra multiply)
         let _ = risk_accumulator.update(current_time, total_usd_e18, position_health_bps);
 
-        // Record step result
         step_results.push(UniswapStepResult {
             timestamp: current_time,
             market_data: market_data.clone(),
@@ -503,7 +481,6 @@ fn run_uniswap_backtest_sync(req: UniswapBacktestRequest) -> Result<UniswapBackt
             position_delta: position_delta_usd,
         });
 
-        // Record snapshot
         let hook_fee_bps_applied = base_fee_bps * fee_scale;
         snapshots.push(UniswapSnapshot {
             ts: current_time,
@@ -521,7 +498,6 @@ fn run_uniswap_backtest_sync(req: UniswapBacktestRequest) -> Result<UniswapBackt
         });
     }
 
-    // 5) Create summary from risk accumulator following AAVE pattern
     let time_step_seconds = time_step; // use the exact step used in the loop
     let summary = create_uniswap_summary_from_risk_accumulator(
         risk_accumulator,
@@ -529,7 +505,6 @@ fn run_uniswap_backtest_sync(req: UniswapBacktestRequest) -> Result<UniswapBackt
         &snapshots,
     );
 
-    // Calculate performance metrics from the step results
     let performance_metrics =
         calculate_performance_metrics(&step_results, &snapshots, req.steps, time_step);
 
@@ -553,19 +528,16 @@ fn execute_uniswap_strategy_logic(
     let token0_balance = balances.get(TokenId(1)); // WETH
     let token6_balance = balances.get(TokenId(6)); // USDC
 
-    // If we have both tokens, provide liquidity
     if token0_balance > 1000 && token6_balance > 1000 {
-        let spacing = req.pool_config.tick_spacing as i32;
+        let spacing = req.pool_config.tick_spacing;
         let amount0 = token0_balance / 2;
         let amount1 = token6_balance / 2;
 
-        // Use correct tick calculation from human price
         let current_tick = tick_from_human_price(market_data.current_price, 18, 6);
         let mid = align_tick(current_tick, spacing);
         let width = 10 * spacing;
         let (tick_lower, tick_upper) = (mid - width, mid + width);
 
-        // Create liquidity transaction bundle
         let bundle = TxBundle {
             txs: vec![Tx {
                 to: "uniswap-v3".to_string(),
@@ -605,8 +577,8 @@ fn execute_uniswap_strategy_logic(
 /// 3. Hybrid: Real price feeds + simulated liquidity data (TODO: implement)
 fn create_market_data_provider(
     config: MarketDataConfig,
-    start_ts: u64,
-    end_ts: u64,
+    _start_ts: u64,
+    _end_ts: u64,
 ) -> Result<Box<dyn MarketDataProvider>> {
     match config {
         MarketDataConfig::Mock { .. } => Ok(Box::new(MockSubgraphProvider::new(config))),
@@ -620,7 +592,6 @@ fn create_market_data_provider(
             tracing::info!("Using CSV-based historical data for subgraph request");
             tracing::info!(%subgraph_url, %pool_address);
 
-            // Create CSV-based config using hardcoded data directory
             let csv_config = MarketDataConfig::Mock {
                 base_price: 3000.0,
                 volatility: 0.02,
@@ -656,7 +627,7 @@ impl MarketDataProvider for MockSubgraphProvider {
 
 fn calculate_performance_metrics(
     step_results: &[UniswapStepResult],
-    snapshots: &[UniswapSnapshot],
+    _snapshots: &[UniswapSnapshot],
     total_steps: u64,
     time_step_seconds: u64,
 ) -> UniswapPerformanceMetrics {
@@ -664,7 +635,6 @@ fn calculate_performance_metrics(
         return UniswapPerformanceMetrics::default();
     }
 
-    // Calculate per-step returns
     let mut returns = Vec::new();
     for i in 1..step_results.len() {
         let prev_value = step_results[i - 1].portfolio_value_usd;
@@ -680,7 +650,6 @@ fn calculate_performance_metrics(
         return UniswapPerformanceMetrics::default();
     }
 
-    // Calculate basic statistics
     let mean_return = returns.iter().sum::<f64>() / returns.len() as f64;
     let variance = returns
         .iter()
@@ -700,11 +669,9 @@ fn calculate_performance_metrics(
         let annualization_factor = steps_per_year.sqrt();
         volatility_per_step * annualization_factor
     } else {
-        // For ultra-short runs, avoid explosive annualization
         volatility_per_step
     };
 
-    // Calculate total return
     let initial_value = step_results[0].portfolio_value_usd;
     let final_value = step_results.last().unwrap().portfolio_value_usd;
     let total_return = if initial_value > 0.0 {
@@ -757,7 +724,6 @@ fn calculate_performance_metrics(
         0.0
     };
 
-    // Calculate max drawdown
     let mut peak = step_results[0].portfolio_value_usd;
     let mut max_drawdown = 0.0;
 
@@ -771,11 +737,9 @@ fn calculate_performance_metrics(
         }
     }
 
-    // Calculate win rate
     let positive_returns = returns.iter().filter(|&&r| r > 0.0).count();
     let win_rate = (positive_returns as f64 / returns.len() as f64) * 100.0;
 
-    // Calculate profit factor
     let gross_profits: f64 = returns.iter().filter(|&&r| r > 0.0).sum();
     let gross_losses: f64 = returns.iter().filter(|&&r| r < 0.0).map(|r| r.abs()).sum();
     let profit_factor = if gross_losses > 0.0 {
@@ -784,7 +748,6 @@ fn calculate_performance_metrics(
         f64::INFINITY
     };
 
-    // Calculate Calmar ratio
     let calmar_ratio = if max_drawdown > 0.0 {
         (apy / 100.0) / max_drawdown
     } else {
@@ -810,7 +773,6 @@ fn calculate_performance_metrics(
     }
 }
 
-// Create summary from risk accumulator following AAVE pattern
 fn create_uniswap_summary_from_risk_accumulator(
     risk_accumulator: RiskAccumulator,
     time_step_seconds: u64,
@@ -819,7 +781,7 @@ fn create_uniswap_summary_from_risk_accumulator(
     let risk_summary = risk_accumulator.finalize();
 
     // Use consistent annualization based on time step
-    let seconds_per_year = 365.25 * 24.0 * 3600.0;
+    let _seconds_per_year = 365.25 * 24.0 * 3600.0;
     let simulation_days = risk_summary.ticks.0 as f64 * time_step_seconds as f64 / (24.0 * 3600.0);
 
     // Convert from e18 values to USD for display
@@ -827,7 +789,6 @@ fn create_uniswap_summary_from_risk_accumulator(
     let final_value_usd = (risk_summary.terminal_net_e18.0 as f64) / 1e18;
     let max_drawdown_usd = (risk_summary.max_drawdown_e18.0 as f64) / 1e18;
 
-    // Calculate percentage drawdown
     let max_drawdown_percentage = if initial_value_usd > 0.0 {
         (max_drawdown_usd / initial_value_usd) * 100.0
     } else {
@@ -841,7 +802,6 @@ fn create_uniswap_summary_from_risk_accumulator(
         0.0
     };
 
-    // Calculate average price impact from snapshots
     let avg_price_impact_bps = if !snapshots.is_empty() {
         snapshots
             .iter()

@@ -82,7 +82,6 @@ impl PriceFeed {
             // Normalize timestamps to handle ms vs seconds mismatch
             let (start_ts, end_ts) = normalize_range(range.start_ts, range.end_ts);
 
-            // Get price data for this specific asset
             let price_data =
                 api.get_ohlc_resampled(asset.clone(), start_ts, end_ts, interval_secs)?;
 
@@ -96,7 +95,6 @@ impl PriceFeed {
                 interval_secs
             );
 
-            // Create price events for this route
             for pd in price_data {
                 let price_e18 = (pd.close * 1e18) as u128;
 
@@ -182,8 +180,6 @@ impl PriceFeed {
     }
 }
 
-// -------------------- helpers --------------------
-
 fn parse_e18(s: &str) -> Result<u128> {
     s.replace('_', "")
         .parse::<u128>()
@@ -211,7 +207,7 @@ fn synth_candles_from_sim(
         if fat {
             z *= 1.8;
         }
-        if p.drift_steps > 0 && (i as u64) % p.drift_steps == 0 {
+        if p.drift_steps > 0 && (i as u64).is_multiple_of(p.drift_steps) {
             z += drift;
         }
         let base = prev as f64 / 1e18f64;
@@ -234,7 +230,6 @@ fn synth_candles_from_sim(
 }
 
 /// Map token_id to Asset enum based on common token IDs
-/// This mapping can be extended or made configurable as needed
 fn token_id_to_asset(token_id: u32) -> Result<Asset> {
     match token_id {
         1 => Ok(Asset::ETH),   // ETH / WETH
@@ -265,7 +260,7 @@ impl Rng {
         (u as f64) / ((1u64 << 53) as f64)
     }
     fn normal01(&mut self) -> f64 {
-        let u1 = (self.next_f64().max(1e-12)).min(1.0 - 1e-12);
+        let u1 = self.next_f64().clamp(1e-12, 1.0 - 1e-12);
         let u2 = self.next_f64().max(1e-12);
         (-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * u2).cos()
     }

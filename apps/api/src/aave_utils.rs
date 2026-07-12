@@ -9,7 +9,7 @@ pub fn aave_px_e18(engine: &Engine, aave_key: &str, token: u32) -> Option<u128> 
     let p = engine.protocols.get(aave_key)?;
     let m = p.view_market();
     m.get("reserves")
-        .and_then(|r| r.get(&token.to_string()))
+        .and_then(|r| r.get(token.to_string()))
         .and_then(|rv| rv.get("price_e18"))
         .and_then(|v| v.as_str())
         .and_then(|s| s.parse::<u128>().ok())
@@ -57,7 +57,6 @@ pub fn wallet_swap_exact_in(
     let gross_out = amount_in.saturating_mul(px_in) / px_out;
     let net_out = pct_bps(gross_out, 10_000 - fee_bps);
 
-    // mutate wallet
     let bals = engine
         .portfolios
         .get_mut(&user)
@@ -82,6 +81,6 @@ pub fn mk_tx(to: impl Into<String>, v: serde_json::Value) -> Tx {
     Tx {
         to: to.into(),
         action: act(v),
-        gas_limit: Some(300_000), // Default gas limit
+        gas_limit: Some(300_000),
     }
 }

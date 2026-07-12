@@ -8,24 +8,12 @@ use axum::{
 use std::net::SocketAddr;
 use tracing_subscriber::{fmt, EnvFilter};
 
-mod aave_backtest;
-mod aave_strategy;
-mod aave_utils;
-mod mock_events;
-mod mock_price_api;
-mod mock_subgraph;
-mod prices;
-mod registry;
-mod types;
-mod uniswap_backtest;
-mod uniswap_strategy;
-
-use crate::aave_backtest::run_backtest;
-use crate::mock_price_api::{MockPriceAPI, PriceData};
-use crate::types::{
+use ank_api::aave_backtest::run_backtest;
+use ank_api::mock_price_api::{self, MockPriceAPI, PriceData};
+use ank_api::types::{
     ApiError, BacktestRequest, BacktestResponse, UniswapBacktestRequest, UniswapBacktestResponse,
 };
-use crate::uniswap_backtest::run_uniswap_backtest;
+use ank_api::uniswap_backtest::run_uniswap_backtest;
 
 #[derive(serde::Serialize)]
 struct PriceResponse {
@@ -54,8 +42,24 @@ async fn main() {
         .route("/prices/{symbol}/historical", get(get_historical_handler))
         .route("/prices/assets", get(list_assets_handler));
 
-    let addr: SocketAddr = "0.0.0.0:8080".parse().unwrap();
-    tracing::info!("listening on {}", addr);
+    let bind = std::env::var("ANK_BIND").unwrap_or_else(|_| "0.0.0.0:8080".to_string());
+    let addr: SocketAddr = match bind.parse() {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("invalid ANK_BIND {bind:?}: {e}");
+            std::process::exit(2);
+        }
+    };
+
+    let data_dir = crate::mock_price_api::resolve_data_dir();
+    if !data_dir.join("prices").is_dir() {
+        eprintln!(
+            "warning: no prices/ directory under {} — price and backtest \
+             endpoints will fail. Set ANK_DATA_DIR to a dataset root.",
+            data_dir.display()
+        );
+    }
+    tracing::info!(data_dir = %data_dir.display(), "listening on {}", addr);
 
     let listener = tokio::net::TcpListener::bind(&addr).await.unwrap();
 
@@ -101,8 +105,8 @@ async fn get_price_handler(
 ) -> Result<Json<PriceResponse>, ApiError> {
     let mut api = MockPriceAPI::new();
 
-    // Convert symbol to Asset
-    let asset = crate::mock_price_api::Asset::from_str(&symbol)
+    let asset = symbol
+        .parse::<mock_price_api::Asset>()
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
 
     let timestamp = params.timestamp.unwrap_or_else(|| {
@@ -130,8 +134,8 @@ async fn get_historical_handler(
 ) -> Result<Json<HistoricalResponse>, ApiError> {
     let mut api = MockPriceAPI::new();
 
-    // Convert symbol to Asset
-    let asset = crate::mock_price_api::Asset::from_str(&symbol)
+    let asset = symbol
+        .parse::<mock_price_api::Asset>()
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
 
     let data = api
