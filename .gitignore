@@ -5,6 +5,13 @@ Cargo.lock
 node_modules
 dist
 
+# Generated TypeScript bindings (see `cargo ts`)
+bindings/
+
+# Bulk/generated CSVs stay out of git, but the committed seed dataset that
+# makes a fresh clone runnable is kept.
 **/*.csv
+!apps/api/data/**/*.csv
+
 **/node_modules
 **/dist
