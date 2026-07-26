@@ -1,0 +1,21 @@
+[package]
+name = "ank-examples"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+serde_json.workspace = true
+indexmap.workspace = true
+ank-accounting = { path = "../core/accounting" }
+ank-protocol = { path = "../core/protocol" }
+ank-engine = { path = "../core/engine", features = ["fees"] }
+ank-exec = { path = "../core/exec" }
+ank-math = { path = "../core/math" }
+ank-risk = { path = "../core/risk" }
+ank-sweep = { path = "../core/sweep" }
+ank-stochastic = { path = "../core/stochastic" }
+ank-data = { path = "../core/data" }
+ank-protocol-aave-v3 = { path = "../protocols/aave-v3" }
+ank-protocol-aave-v4 = { path = "../protocols/aave-v4" }

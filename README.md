@@ -1,292 +1,289 @@
-# ANK — Backtesting Engine 
+# Ank: a deterministic on-chain backtesting kernel
 
-A modular, deterministic **on-chain simulator** for building and backtesting execution **strategies** across protocols.
-Core ideas:
+A modular, deterministic simulator for building and backtesting execution
+strategies across DeFi protocols. It is a **Rust library workspace plus one HTTP
+API** — not an end-user product.
 
-* A small **Engine** that advances time (ticks), routes **TxBundles** to protocols, and tracks wallet balances.
-* Pluggable **Protocols** (Aave V3, Lido wstETH, Uniswap V3, Pendle) implementing a common trait.
-* A **Strategy** is just code that, each tick, inspects `view_market`/`view_user` + wallet and emits actions.
-* A focused **Risk Layer** (CSV logs + summary metrics) and **Optimization** scaffolding.
+- An **engine** that advances time in ticks, routes `TxBundle`s to protocols, and
+  tracks per-user balances.
+- Pluggable **protocols** (Aave V3, Lido, Uniswap V3, Pendle, Hyperliquid) behind
+  a common `Protocol` trait.
+- A **strategy** is code that inspects protocol views plus the wallet each tick
+  and emits actions.
+- Supporting layers: fixed-point **math**, **risk** metrics, **replay**,
+  **oracle**, an agent-based-modelling layer, and an **optimizer**.
 
----
+## Scope and limitations
 
-## Features (current)
+What this does and does not give you, stated up front:
 
-* **Protocols**
+- The engine, protocol models, and fixed-point math are implemented and usable
+  as libraries. `core/math`, `core/engine`, `core/risk`, `core/exec`,
+  `core/oracle`, `core/replay` and both Aave models have test suites; the
+  remaining crates are covered indirectly.
+- The HTTP API in `apps/api` is the only binary. The same crate is importable
+  as a library, and strategies can be registered without forking.
+- Crates are **not published to crates.io** — depend on them by path or git.
+- Aave reserve configuration, Lido rates and bootstrap liquidity are fixed in
+  `apps/api/src/registry.rs` and cannot be set per request. The Uniswap pool
+  can.
+- The committed dataset under `apps/api/data/` is **synthetic**, not real market
+  history. See [`apps/api/data/README.md`](apps/api/data/README.md).
+- Protocol models describe what the contract does, not market microstructure.
+  Liquidator economics (gas, slippage, participation) are modelled in the
+  analysis layer — see `aave_v4_liquidation_economics` — deliberately kept out
+  of the protocol models so the mechanism stays faithful. MEV, oracle latency
+  and mempool dynamics are **not** modelled at all; each makes real risk worse
+  than what this reports.
 
-  * **Aave V3** (multi-asset): deposit/borrow/repay, **withdraw** (HF-safe), dynamic `set_price`, per-tick variable debt accrual, liquidation (fractional).
-  * **Lido (wstETH)**: stake/unstake with **exchange\_rate\_ray** growth per tick; used as Aave collateral; price auto-synced.
-  * **Uniswap V3 (toy)**: fixed-fee pool for simple flows / price impact tests.
-  * **Pendle (full)**: SY wrapper, PT/YT mint/claim/redeem, PT↔SY AMM with LP shares & fees, admin rate/maturity.
-* **Strategy layer**
+## Layout
 
-  * Example: **cross-protocol leverage** loop (borrow ETH → stake in Lido → wstETH → deposit to Aave; deleverage with **withdraw→unstake→repay**).
-  * Inline planner closure; easy to refactor into a `Strategy` trait for a strategy library.
-* **Risk & analytics (M4)**
-
-  * Per-tick CSV (`risk_out.csv`): wallet/deposits/debt/net, **LTV**, **HF**, **drawdown**, units (for plotting).
-  * **RiskAccumulator**: min/max HF, max drawdown, simple volatility; writes a summary row at end.
-  * **Oracle CSV**: optional price paths (overrides protocol static prices), enabling shocks/stress runs.
-* **Replay**
-
-  * Apply `events_csv` to mutate protocol state before sim starts (e.g., index bumps, admin changes).
-* **Optimization (scaffold)**
-
-  * `optimize` binary runs simple parameter sweeps (e.g., `target_ltv_bps`, `band_bps`, `initial_deposit_units`) and scores runs.
-
----
-
-## Repo layout
-
-```bash
-core/                 # accounting, engine, exec, math, protocol trait, risk, oracle, replay
+```
+core/
+  math/         fixed-point WAD/RAY + Uniswap tick/liquidity/sqrt-price math
+  engine/       tick loop, bundle execution, optional gas/fee accounting
+  protocol/     the Protocol trait and execution outcomes
+  exec/         transaction and bundle types, callback execution
+  accounting/   balances, deltas, ids
+  risk/         per-tick risk series and summary metrics
+  opt/          grid / random / GA / differential-evolution optimizer
+  agents/       agent-based-modelling layer
+  oracle/       price feeds
+  replay/       apply recorded chain events to protocol state
+  common/       string-serialized numerics for JSON/TS
+  market/       declarative market construction -> a ready protocol registry
+  sweep/        scenario / parameter sweeps emitting tabular rows
+  data/         price sources, series, resampling, explicit coverage
+  ingest/       hydrate the models from real Aave state (subgraph adapter)
+  stochastic/   GBM, jump diffusion, correlated paths, Monte Carlo, VaR/ES
 protocols/
-  aave-v3/            # Aave V3 simulation (multi-asset + withdraw + set_price + liquidation)
-  lido/               # Lido wstETH (stake/unstake, reward rate via exchange_rate_ray)
-  uniswap-v3/         # toy pool for swaps
-  pendle/             # full PT/YT + SY + AMM
-strategy/
-  sdk/                # (WIP) Strategy SDK crate
-  examples/           # (WIP) strategy examples
+  aave-v3/      per-reserve pool, fixed close factor
+  aave-v4/      Liquidity Hub + Spokes, risk premiums, target-HF liquidation
+  lido/  uniswap-v3/  pendle/  hyperliquid/
 apps/
-  cli/                # binaries: ank-cli (sim runner), optimize (sweeps)
-    examples/
-      sim.yaml        # sample run config
-      prices.csv      # optional oracle path (ETH, wstETH, etc.)
-      sweep.yaml      # grid of params
-      objectives.yaml # weights for optimizer score
+  api/          axum HTTP server + importable backtest library
+examples/       runnable strategy and risk-parameter examples
 ```
 
----
+## Examples
 
-## Build
+Runnable, self-contained, and each prints a table you can read directly:
 
 ```bash
-rustup default stable
-cargo build
+cargo run -p ank-examples --example aave_v3_supply_borrow
+cargo run -p ank-examples --example aave_v3_vs_v4
+cargo run -p ank-examples --example aave_v4_risk_premium
+cargo run -p ank-examples --example aave_v4_hub_spoke
+cargo run -p ank-examples --example aave_v4_liquidation_frontier
+cargo run -p ank-examples --example aave_v4_liquidation_economics
+cargo run --release -p ank-examples --example aave_v4_stress_monte_carlo
 ```
 
-> If `cargo run` complains about multiple binaries: always pass `--bin`:
->
-> * `cargo run -p ank-cli --bin ank-cli -- --config apps/cli/examples/sim.yaml`
-> * `cargo run -p ank-cli --bin optimize -- --sweep apps/cli/examples/sweep.yaml --objectives apps/cli/examples/objectives.yaml`
+| Example | What it shows |
+| --- | --- |
+| `aave_v3_supply_borrow` | The basics: supply, borrow, accrual, the LTV gate, a price crash |
+| `aave_v3_vs_v4` | The same position under both models — identical at zero risk, +$2,051/yr at 200% |
+| `aave_v4_risk_premium` | Three borrowers, same loan, different collateral — 5.13% vs 15.38% effective |
+| `aave_v4_hub_spoke` | Shared Hub liquidity, and how a credit line bounds one market's blast radius |
+| `aave_v4_liquidation_frontier` | Where liquidation stops protecting the protocol, swept and derived |
+| `aave_v4_liquidation_economics` | Whether a liquidator is paid enough to act — gas and slippage set a size band |
+| `aave_v4_stress_monte_carlo` | Fits the process to a real price series, then reports probability and severity of bad debt |
 
----
+The frontier example is the one to read first if you care about parameters: it
+shows that a liquidation stops improving a position's health once
+`collateral/debt` falls below `1 + liquidation_bonus` — so the usable window
+between "liquidatable" and "unrecoverable" is set by the **bonus**, not the LTV.
 
-## Quickstart: Lido ↔ Aave cross-protocol leverage
-
-1. **Tokens** (by convention):
-
-   * `1 = ETH`, `2 = USDC` (toy), `3 = wstETH`, Pendle uses `4=SY, 5=PT, 6=YT, 7=LP`.
-
-2. **Example config** (`apps/cli/examples/sim.yaml`)
-
-    ```yaml
-    steps: 24
-    start_ts: 1725000000   # unix seconds (no underscores)
-    user: 1
-    log_level: INFO
-    risk_out_csv: "apps/cli/examples/risk_out.csv"
-
-    leverage:
-      token: 1                   # borrow ETH
-      initial_deposit_units: 10000
-      target_ltv_bps: 7000       # 70%
-      band_bps: 250              # ±2.5%
-    # prices_csv: "apps/cli/examples/prices.csv"   # optional: price path
-    ```
-
-3. **Run**
+## Build and test
 
 ```bash
-cargo run -p ank-cli --bin ank-cli -- --config apps/cli/examples/sim.yaml
+cargo build --workspace
+cargo test --workspace
+cargo fmt --all --check
 ```
 
-You should see:
+CI runs build, test, formatting, clippy (gating, `-D warnings`), a
+TypeScript-bindings check, and a smoke test that the API serves from a clean
+checkout.
 
-* Step 0: `stake` ETH → receive wstETH; **deposit** wstETH to Aave.
-* Each tick: **sync** Aave wstETH price from Lido ER × ETH; controller:
-
-  * below band → **borrow ETH → stake → (deposit next tick)**
-  * above band → **repay**, and if wallet ETH is short → **withdraw wstETH → unstake → repay** (mandatory unwind).
-
----
-
-## Risk output (CSV)
-
-### Per-tick columns
+## Running the API
 
 ```bash
-ts, wallet_value_e18, deposit_value_e18, debt_value_e18,
-net_value_e18, ltv_bps, hf_bps, deposits_units, debt_units, drawdown_e18
+cargo run -p ank-api
+# listening on 0.0.0.0:8080
 ```
 
-### Summary rows
+It reads the seed dataset from `apps/api/data/` by default, resolved relative to
+the crate root, so it works from any checkout with no setup.
 
-* two rows: a header `SUMMARY,...` and the data row with:
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `ANK_BIND` | `0.0.0.0:8080` | Listen address |
+| `ANK_DATA_DIR` | bundled `apps/api/data` | Dataset root (`prices/`, `uniswap_events/`) |
+| `RUST_LOG` | unset | Standard `tracing` filter |
 
-  * `minHF_bps, maxHF_bps, max_drawdown_e18, vol_e18, ticks`
+## Using it as a library
 
-These are suitable for plotting LTV/HF/Net vs time and evaluating stress runs.
-
----
-
-## Oracle price paths (optional)
-
-`apps/cli/examples/prices.csv` (header + rows; simplest shape):
-
-```bash
-ts,token,price_e18
-1725000000,1,2000_000000000000000000
-1725000000,3,2000_000000000000000000    # if you want to override; else wstETH price is synced from Lido ER
-1725000100,1,1600_000000000000000000    # crash ETH at t+100
-...
-```
-
-* Engine uses these **if present**; otherwise, it falls back to protocol prices.
-* Lido → Aave wstETH price is **still set** each tick via `set_price` from Lido ER × ETH.
-
----
-
-## Optimizer (sweeps)
-
-Example `sweep.yaml`:
-
-```yaml
-base_config: "apps/cli/examples/sim.yaml"
-params:
-  target_ltv_bps: [6000, 6500, 7000, 7500]
-  band_bps: [50, 100, 250]
-  initial_deposit_units: [5000, 10000, 20000]
-top_k: 10
-out_csv: "apps/cli/examples/opt_results.csv"
-```
-
-Example `objectives.yaml`:
-
-```yaml
-weights:
-  terminal_net_e18:  1.0
-  min_hf_bps:        0.2
-  max_drawdown_e18: -0.5
-  vol_e18:          -0.2
-```
-
-Run:
-
-```bash
-cargo run -p ank-cli --bin optimize -- --sweep apps/cli/examples/sweep.yaml --objectives apps/cli/examples/objectives.yaml
-```
-
-Produces `opt_results.csv` with candidate params and scores; prints **Top-K** to stdout.
-
----
-
-## Pendle (PT/YT + SY + AMM)
-
-Add to registry (example mapping shown above):
+`ank-api` builds as both a library and a binary, so a backtest can run
+in-process without HTTP:
 
 ```rust
-let pendle = ank_protocol_pendle::Pendle::new(ank_protocol_pendle::PendleConfig {
-  token_underlying: TokenId(1),  // ETH
-  token_sy:  TokenId(4),
-  token_pt:  TokenId(5),
-  token_yt:  TokenId(6),
-  token_lp:  TokenId(7),
-  yield_rate_ray_per_tick: 1_000_000_000_000_000_000_000u128,
-  maturity_ts: cfg.start_ts + 10_000,
-  amm_fee_bps: 30,
-});
-protocols.insert("pendle".into(), Box::new(pendle));
+use ank_api::{aave_backtest::run_backtest, types::BacktestRequest};
+
+let req: BacktestRequest = serde_json::from_str(body)?;
+let out = run_backtest(req)?;
+println!("{} snapshots", out.snapshots.len());
 ```
 
-Common actions (from a planner):
+### Loading real Aave state
 
-* `{"kind":"wrap_sy","amount_underlying":"1000"}`
-* `{"kind":"mint","amount_underlying":"1000"}` or `{"kind":"mint_from_sy","sy_shares":"1000"}`
-* `{"kind":"claim"}`, `{"kind":"redeem_pt","shares":"..."} (post-maturity)`, `{"kind":"redeem_yt","shares":"..."}`
-* AMM: `lp_add`, `lp_remove`, `swap_exact_pt_for_sy`, `swap_exact_sy_for_pt` (with `min_out`)
-
-This lets you explore PT discount curves vs SY (rate views) and compose with Aave/Lido.
-
----
-
-## Strategy development
-
-Right now strategies are closures:
+`ank-ingest` turns a live deployment into a hydrated model. It does no
+networking — run the query with your own client and hand over the response:
 
 ```rust
-let mut planner = move |ctx: EngineCtx,
-                        prots: &IndexMap<String, Box<dyn Protocol>>,
-                        portfolios: &IndexMap<UserId, Balances>| -> Vec<TxBundle> {
-  // Look at prots["aave-v3"].view_market(), ... and emit vec![TxBundle { txs }]
-};
+use ank_ingest::{subgraph, TargetModel};
+
+let url = subgraph::gateway_url(&api_key, subgraph::ids::ETHEREUM_V3);
+let body = your_client.post(&url, subgraph::RESERVES_QUERY)?;
+
+let opts = subgraph::MappingOptions::default()
+    .token("WETH", 1)
+    .token("USDC", 2)
+    .eth_usd_e18(eth_price)          // priceInEth is ETH-denominated
+    .ticks_per_year(365 * 24);       // variableBorrowRate is annualised RAY
+
+let snapshot = subgraph::snapshot_from_response(&body, at_ts, &opts)?;
+let events = snapshot.to_events("aave-v3", TargetModel::V3)?;
+ank_replay::apply_to_registry(&mut registry, &events)?;
 ```
 
-To scale, introduce:
+Field names and units follow `schemas/v3.schema.graphql`, and the subgraph IDs
+come from the README, both in
+[aave/protocol-subgraphs](https://github.com/aave/protocol-subgraphs). Queries go
+to The Graph's decentralised network via `gateway.thegraph.com` (API key
+required) — the old `api.thegraph.com/subgraphs/name/...` hosted service was
+retired in June 2024. The same
+snapshot targets either model — `TargetModel::V4` emits Hub assets, a Spoke and
+its credit lines instead of flat reserves.
+
+Symbols you do not map are **skipped, not guessed** — inventing token ids would
+build a market that looks real and is not. Implement `SnapshotSource` to plug in
+an RPC reader or a saved export instead.
+
+### Custom strategies
+
+The built-in strategies are a closed enum, but you can register your own and
+select it by name, without forking:
 
 ```rust
-pub trait Strategy {
-  fn on_step(
-    &mut self,
-    ctx: EngineCtx,
-    prots: &IndexMap<String, Box<dyn Protocol>>,
-    portfolios: &IndexMap<UserId, Balances>
-  ) -> Vec<TxBundle>;
-}
+use ank_api::aave_backtest::run_backtest_with;
+use ank_api::aave_strategy::{Strategy, StrategyRegistry};
+
+let mut registry = StrategyRegistry::new();
+registry.register("my_strategy", Box::new(|params| {
+    Ok(Box::new(MyStrategy::from_params(params)?) as Box<dyn Strategy>)
+}));
+
+let out = run_backtest_with(req, &registry)?;
 ```
 
-Then load strategy type + params from YAML for a **strategy registry**.
+The request then names it:
 
----
+```json
+{ "strategy": { "kind": "custom", "name": "my_strategy", "params": { "...": 1 } } }
+```
 
-## Troubleshooting
+An unregistered name is a hard error listing what *is* registered — never a
+silent no-op. `run_uniswap_backtest_with` and `UniswapStrategyRegistry` work the
+same way for the Uniswap side.
 
-* **Multiple binaries**
-  `error: cargo run could not determine which binary to run`
-  → Use `--bin ank-cli` or `--bin optimize`.
+### Endpoints
 
-* **YAML integers**
-  `start_ts: invalid type: string "1_725_..."`
-  → Use plain integers (no underscores) or don’t quote numbers.
+| Method | Path | Query / body |
+| --- | --- | --- |
+| `GET` | `/` | health check, returns `ank-api OK` |
+| `GET` | `/prices/assets` | list supported assets |
+| `GET` | `/prices/{symbol}` | `?timestamp=<unix_secs>` (defaults to now) |
+| `GET` | `/prices/{symbol}/historical` | `?start=<unix_secs>&end=<unix_secs>` |
+| `POST` | `/backtest` | `BacktestRequest` JSON |
+| `POST` | `/backtest/uniswap` | Uniswap-specific backtest JSON |
 
-* **Serde for IndexMap**
-  Ensure `indexmap` has the `serde` feature enabled in workspace; otherwise `Serialize/Deserialize` fails.
+Symbols: `ETH`, `BTC`, `UNI`, `AAVE`, `STETH` (aliases like `WETH`, `WBTC`,
+`WSTETH` resolve to the same assets).
 
-* **Borrow checker (Aave resource/position)**
-  When mutably borrowing a reserve and immutably querying user pos, split blocks or clone values to avoid `E0499/E0502`.
+```bash
+curl 'localhost:8080/prices/ETH?timestamp=1704067200'
+# {"symbol":"ETH","price":2283.469757,"timestamp":1704067200}
+```
 
-* **Name collisions (`out` variable)**
-  Don’t reuse `out` for both your `ExecOutcome` and local amounts; rename local to `amt_out`.
+Requesting a timestamp outside the dataset returns the nearest endpoint value
+rather than an error, so check that your range is covered by the data.
 
-* **HF violations on withdraw**
-  The Aave `withdraw` gate enforces HF≥1 post-action. If capped, the error is intentional—reduce requested amount or repay first.
+### A backtest request
 
----
+Supply 10 ETH to Aave and step 24 hourly ticks over the seed price path:
 
-## Roadmap (next milestones)
+```bash
+curl -X POST localhost:8080/backtest -H 'Content-Type: application/json' -d '{
+  "user": 1,
+  "start_ts": 1704067200,
+  "steps": 24,
+  "initial_wallet": { "1": "100000000000000000000" },
+  "tokens": { "ETH": 1, "USDC": 2, "wstETH": 3 },
+  "protocol_ids": { "aave_id": "aave-v3", "lido_id": null, "uniswap_id": null },
+  "price_config": {
+    "kind": "historical",
+    "range": { "start_ts": 1704067200, "end_ts": 1704153600 },
+    "interval_secs": 3600,
+    "routes": [{ "key": "ETH", "target": "aave-v3", "token_id": 1 }]
+  },
+  "strategy": {
+    "kind": "aave_supply_only",
+    "aave_id": "aave-v3",
+    "token": 1,
+    "deposit_units_e18": "10000000000000000000"
+  }
+}'
+```
 
-* **M5 – Strategy library & reporting**
+The response is a list of per-tick snapshots with deposit/debt values, health
+factor in bps, net value, and gas cost. When a position has no debt, `hf_bps` is
+`u64::MAX` as an "infinite health factor" sentinel.
 
-  * Formal `Strategy` trait + registry; multiple strategies selectable via YAML.
-  * Rich end-of-run report (Top-K from optimizer, plots for LTV/HF/Net/Drawdown).
-  * Scenario packs (shock sets) and batch runner.
+`summary` also reports `txs_executed`, `txs_rejected_gas` and `txs_failed`.
+Transaction execution is best-effort: a rejected transaction does not abort the
+run, so **check `txs_failed` before trusting a result** — a non-zero value means
+the run did less than the strategy asked for.
 
-* **M6 – Web showcase / notebooks**
+`price_config.kind` is one of `constant`, `simulated`, or `historical`.
+`strategy.kind` is one of `aave_supply_only`, `aave_supply_borrow_once`,
+`lido_stake_wrap_supply`, or `aave_leverage_band`.
 
-  * Minimal web UI to load configs, run sims, and visualize metrics.
-  * Python bindings or notebooks for advanced analysis & calibration.
+## Fixed-point conventions
 
----
+- `WAD` = 1e18, `RAY` = 1e27; amounts are 1e18-scaled integers unless noted.
+- Scaled multiply/divide computes an exact `floor(a*b/scale)`. The product is
+  carried in a big integer when it would not fit `u128`, and only the final
+  result saturates at `u128::MAX`.
+- Uniswap sqrt prices are stored in `u128`, but Uniswap itself uses `uint160`.
+  Ticks above about **443,636** (`MAX_REPRESENTABLE_TICK`) saturate at
+  `MAX_SQRT_RATIO`. Full-range positions still behave correctly, since the
+  implied price at that ceiling is already ~1.8e19.
+- Tick ↔ sqrt-price conversion goes through `f64`; a round trip is accurate to
+  within 1 tick.
 
-## License / Notes
-
-This is a research/backtesting tool. It **does not** simulate all production risks (MEV, oracle latency, gas, slippage nuances, liquidation bonuses across chains). Protocol models are simplified; use cautiously for decision-making.
-
----
-
-## TS Bindings
+## TypeScript bindings
 
 ```bash
 TS_RS_EXPORT_DIR="$(pwd)/bindings/types" cargo ts
 ```
+
+## Caveats
+
+This is a research tool. It does not model MEV, oracle latency, mempool
+dynamics, cross-chain liquidation bonuses, or realistic slippage. Protocol
+models are simplified. Do not use it as the basis for capital decisions.
+
+## License
+
+MIT.
