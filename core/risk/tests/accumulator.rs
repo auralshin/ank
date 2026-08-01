@@ -203,3 +203,36 @@ fn zero_equity_does_not_produce_nan_returns() {
     assert!(s.total_return.is_finite());
     assert_eq!(s.max_drawdown_e18.0, 100 * WAD);
 }
+
+// ------------------------------------------------------- no-debt health factor
+
+#[test]
+fn a_debt_free_tick_does_not_define_the_health_factor_bounds() {
+    // An infinite health factor is not an observation about risk; folding it in
+    // would make max_hf_bps report u64::MAX for any run that was ever
+    // debt-free.
+    use ank_risk::NO_DEBT_HF_BPS;
+    let mut acc = RiskAccumulator::default();
+    let _ = acc.update(0, 100 * WAD, NO_DEBT_HF_BPS);
+    let _ = acc.update(HOUR, 100 * WAD, 15_000);
+    let _ = acc.update(2 * HOUR, 100 * WAD, 12_000);
+    let _ = acc.update(3 * HOUR, 100 * WAD, NO_DEBT_HF_BPS);
+
+    assert_eq!(acc.min_hf_bps, 12_000);
+    assert_eq!(
+        acc.max_hf_bps, 15_000,
+        "the sentinel must not become the max"
+    );
+}
+
+#[test]
+fn a_run_with_no_debt_at_all_reports_zero_bounds() {
+    use ank_risk::NO_DEBT_HF_BPS;
+    let mut acc = RiskAccumulator::default();
+    for i in 0..5 {
+        let _ = acc.update(i * HOUR, 100 * WAD, NO_DEBT_HF_BPS);
+    }
+    let s = acc.finalize();
+    assert_eq!(s.ticks.0, 5, "equity is still tracked");
+    assert_eq!(s.max_hf_bps.0, 0, "no health factor was ever observed");
+}

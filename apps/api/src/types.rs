@@ -196,7 +196,8 @@ pub struct Snapshot {
     pub engine_step: u64,
     pub aave_dep_value_e18: u128,
     pub aave_debt_value_e18: u128,
-    pub hf_bps: u64,
+    /// Health factor in bps, or `null` when the position carries no debt.
+    pub hf_bps: Option<u64>,
     pub net_value_e18: u128,
     /// Gas cost for transactions in this step (in USD)
     pub gas_cost_usd: f64,
@@ -342,7 +343,9 @@ pub enum MarketDataConfig {
         #[serde(default)]
         seed: Option<u64>,
     },
-    /// Subgraph data (maps to CSV-based historical data internally)
+    /// Live subgraph data. Accepted by the schema but not yet implemented;
+    /// `create_market_data_provider` rejects it rather than substituting
+    /// simulated data under a config that asked for real data.
     Subgraph {
         subgraph_url: String,
         pool_address: String,

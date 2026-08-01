@@ -15,9 +15,14 @@
 //!   roughly **443,600** are therefore not representable and are rejected with an
 //!   error rather than clamped — the usable range is about half of V3's nominal
 //!   `[MIN_TICK, MAX_TICK]`.
+//! - Prefer [`units::Wad`], [`units::Ray`] and [`units::Bps`] over raw `u128`.
+//!   The operators route through the exact helpers below, so `a * b` cannot be
+//!   written as a naive product that overflows its intermediate.
 //! - Scaled mul/div is computed as an exact `floor(a*b/scale)`; the product is
 //!   carried in a big integer when it would not fit `u128`, and only the final
 //!   result saturates at `u128::MAX`.
+
+pub mod units;
 
 use num_bigint::BigUint;
 use num_traits::{ToPrimitive, Zero};
@@ -370,6 +375,15 @@ pub mod liquidity_math {
 }
 
 /// Sqrt-price stepping math (exact V3 formulas in Q96 space).
+///
+/// The formulas match Uniswap's `SqrtPriceMath`: the next price from a token0
+/// input is `L·√P·Q96 / (L·Q96 + Δx·√P)`, and the amount deltas are
+/// `L·(√Pb−√Pa)·Q96 / (√Pa·√Pb)` and `L·(√Pb−√Pa) / Q96`.
+///
+/// One deliberate difference: the reference implementation rounds in the
+/// protocol's favour at each step, while these truncate. Over a backtest that
+/// leaves the swapper marginally better off than on-chain, by at most one unit
+/// per step.
 pub mod sqrt_price_math {
     use super::*;
 

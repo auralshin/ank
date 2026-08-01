@@ -1,5 +1,5 @@
 use ank_math::{tick_math, Q96};
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, bail, Result};
 use indexmap::IndexMap;
 
 use ank_accounting::{Balances, TokenId, UserId};
@@ -569,12 +569,11 @@ fn execute_uniswap_strategy_logic(
     (StrategyAction::Hold, vec![])
 }
 
-/// Create appropriate market data provider based on configuration
+/// Build the market data provider named by `config`.
 ///
-/// Data Source Options:
-/// 1. Mock: Simulated realistic market data for testing
-/// 2. Subgraph: Real historical data from Uniswap V3 subgraph (TODO: implement)
-/// 3. Hybrid: Real price feeds + simulated liquidity data (TODO: implement)
+/// `Mock` generates simulated market data. `Subgraph` is accepted by the request
+/// schema but not implemented, and is rejected rather than quietly served with
+/// simulated data.
 fn create_market_data_provider(
     config: MarketDataConfig,
     _start_ts: u64,
@@ -582,26 +581,18 @@ fn create_market_data_provider(
 ) -> Result<Box<dyn MarketDataProvider>> {
     match config {
         MarketDataConfig::Mock { .. } => Ok(Box::new(MockSubgraphProvider::new(config))),
+        // Substituting mock data here would return synthetic results under a
+        // config that asked for real ones, with nothing in the response to say
+        // so. Refusing is the only honest answer until the query is wired up.
         MarketDataConfig::Subgraph {
             subgraph_url,
             pool_address,
             ..
-        } => {
-            // For now, map subgraph requests to CSV-based historical data
-            // In production, this would query the actual subgraph
-            tracing::info!("Using CSV-based historical data for subgraph request");
-            tracing::info!(%subgraph_url, %pool_address);
-
-            let csv_config = MarketDataConfig::Mock {
-                base_price: 3000.0,
-                volatility: 0.02,
-                volume_pattern: "realistic".to_string(),
-                liquidity_depth: 50_000_000.0,
-                seed: Some(0),
-            };
-
-            Ok(Box::new(MockSubgraphProvider::new(csv_config)))
-        }
+        } => bail!(
+            "subgraph market data is not implemented (requested {subgraph_url} \
+             pool {pool_address}); use `mock` for simulated data, or load a real \
+             series through ank-data and pass it as historical prices"
+        ),
     }
 }
 

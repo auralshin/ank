@@ -59,7 +59,9 @@ pub struct ReserveState {
     pub ltv_bps: u16,
     /// Liquidation threshold, bps.
     pub liq_threshold_bps: u16,
-    /// Liquidation bonus, bps over 10_000.
+    /// Liquidation bonus in Aave's own encoding: `10_000 + bonus`, so `10_500`
+    /// is a 5% bonus. Converted per model on the way out, because V3 takes the
+    /// excess alone while V4 takes the full factor.
     pub liq_bonus_bps: u16,
     /// Variable borrow rate as a per-tick RAY fraction.
     ///
@@ -199,7 +201,8 @@ impl AaveSnapshot {
                     "variable_rate_ray_per_tick": r.variable_rate_ray_per_tick.to_string(),
                     "liq_fraction_bps": 5_000,
                     "liq_close_factor_bps": 5_000,
-                    "liq_bonus_bps": r.liq_bonus_bps,
+                    // V3 stores the excess over 100%, not the full factor.
+                    "liq_bonus_bps": r.liq_bonus_bps.saturating_sub(10_000),
                     "protocol_fee_bps": 0
                 })
             })

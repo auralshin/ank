@@ -203,7 +203,7 @@ mod fees {
     #[test]
     fn post_charge_deducts_gas_used_when_no_limit_given() {
         let mut e = engine_with(MockProtocol::new(0, 21_000), 0);
-        e.set_fees(Some(fees_cfg(10, OnShortfall::AllowDebt)));
+        e.set_fees(Some(fees_cfg(10, OnShortfall::ChargeWhatIsAvailable)));
         e.balances_mut(USER).set(GAS_TOKEN, 10u128.pow(18));
 
         e.tick_with_bundles(USER, vec![bundle(1, None)]).unwrap();
@@ -219,7 +219,7 @@ mod fees {
     fn precharge_refunds_the_unused_gas() {
         // Limit is 50k but the protocol only uses 21k; the difference comes back.
         let mut e = engine_with(MockProtocol::new(0, 21_000), 0);
-        e.set_fees(Some(fees_cfg(10, OnShortfall::AllowDebt)));
+        e.set_fees(Some(fees_cfg(10, OnShortfall::ChargeWhatIsAvailable)));
         e.balances_mut(USER).set(GAS_TOKEN, 10u128.pow(18));
 
         e.tick_with_bundles(USER, vec![bundle(1, Some(50_000))])
@@ -271,7 +271,7 @@ mod fees {
             gas_token: GAS_TOKEN,
             // Price rises with time, so a later tick costs strictly more.
             price: GasPricePolicy::Callback(Arc::new(|ts: Timestamp| ts)),
-            on_shortfall: OnShortfall::AllowDebt,
+            on_shortfall: OnShortfall::ChargeWhatIsAvailable,
         }));
         e.balances_mut(USER).set(GAS_TOKEN, 10u128.pow(18));
 
@@ -288,15 +288,32 @@ mod fees {
     }
 
     #[test]
-    fn shortfall_without_reject_saturates_at_zero_not_debt() {
-        // `OnShortfall::AllowDebt` is documented as allowing a negative balance,
-        // but balances are unsigned, so the charge saturates at zero instead.
+    fn an_uncovered_charge_stops_at_zero_and_is_recorded() {
+        // Balances are unsigned, so the charge cannot go negative. The
+        // shortfall is reported rather than silently absorbed.
         let mut e = engine_with(MockProtocol::new(0, 21_000), 0);
-        e.set_fees(Some(fees_cfg(1_000_000, OnShortfall::AllowDebt)));
+        e.set_fees(Some(fees_cfg(
+            1_000_000,
+            OnShortfall::ChargeWhatIsAvailable,
+        )));
         e.balances_mut(USER).set(GAS_TOKEN, 5);
 
         e.tick_with_bundles(USER, vec![bundle(1, None)]).unwrap();
         assert_eq!(e.balances(USER).get(GAS_TOKEN), 0);
+        assert!(
+            e.metrics.unpaid_gas_e18 > 0,
+            "the uncovered gas should be recorded, not lost"
+        );
+    }
+
+    #[test]
+    fn a_fully_covered_charge_records_no_shortfall() {
+        let mut e = engine_with(MockProtocol::new(0, 21_000), 0);
+        e.set_fees(Some(fees_cfg(10, OnShortfall::ChargeWhatIsAvailable)));
+        e.balances_mut(USER).set(GAS_TOKEN, 10u128.pow(18));
+
+        e.tick_with_bundles(USER, vec![bundle(1, None)]).unwrap();
+        assert_eq!(e.metrics.unpaid_gas_e18, 0);
     }
 }
 

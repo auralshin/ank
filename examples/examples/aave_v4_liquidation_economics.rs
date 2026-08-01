@@ -10,9 +10,13 @@
 //!
 //! ```text
 //!   gross    = R · b
-//!   slippage = S · (S / 2D)        first-order CPMM impact, S sold into depth D
+//!   slippage = S · oracle − (proceeds of actually selling S)
 //!   net      = gross − slippage − gas
 //! ```
+//!
+//! The seized collateral is sold through the crate's Uniswap V3 model at real
+//! tick liquidity, so the price impact comes from the concentrated-liquidity
+//! curve rather than a closed-form approximation.
 //!
 //! They act only when `net > 0`. So there are two frontiers, not one:
 //!
@@ -27,9 +31,12 @@
 
 use ank_accounting::TokenId;
 use ank_examples::{heading, usd, WAD};
+use ank_protocol::Protocol;
 use ank_protocol_aave_v4 as v4;
+use ank_protocol_uniswap_v3 as uni;
 use ank_sweep::{Axis, Metrics, Point, Sweep, Table};
 use anyhow::Result;
+use serde_json::json;
 
 const ETH: TokenId = TokenId(1);
 const USDC: TokenId = TokenId(2);
@@ -49,9 +56,9 @@ const DEBT_PER_UNIT: u128 = 24_000;
 struct Execution {
     /// Cost to submit the liquidation, in USD.
     gas_usd: f64,
-    /// Depth of the venue the seized collateral is sold into, in USD.
-    /// Roughly the size that moves the price ~50% on a constant-product pool.
-    venue_depth_usd: f64,
+    /// WETH side of the venue the seized collateral is sold into. The pool is
+    /// built with this much WETH and the matching USDC, so it sets real depth.
+    pool_weth: u128,
     /// Profit below which a searcher does not bother.
     min_profit_usd: f64,
 }
@@ -61,7 +68,7 @@ impl Execution {
     fn ideal() -> Self {
         Self {
             gas_usd: 0.0,
-            venue_depth_usd: f64::INFINITY,
+            pool_weth: 5_000_000,
             min_profit_usd: 0.0,
         }
     }
@@ -69,7 +76,7 @@ impl Execution {
     fn calm() -> Self {
         Self {
             gas_usd: 30.0,
-            venue_depth_usd: 25_000_000.0,
+            pool_weth: 8_000,
             min_profit_usd: 50.0,
         }
     }
@@ -77,25 +84,80 @@ impl Execution {
     fn stressed() -> Self {
         Self {
             gas_usd: 400.0,
-            venue_depth_usd: 1_500_000.0,
+            pool_weth: 500,
             min_profit_usd: 250.0,
         }
     }
 
-    /// Net profit in USD from seizing `seize_usd` against repaying `repay_usd`.
-    fn net_profit_usd(&self, repay_usd: f64, seize_usd: f64) -> f64 {
-        let gross = seize_usd - repay_usd;
-        // First-order constant-product impact for selling `seize_usd` into depth.
-        let slippage = if self.venue_depth_usd.is_finite() && self.venue_depth_usd > 0.0 {
-            seize_usd * (seize_usd / (2.0 * self.venue_depth_usd))
-        } else {
-            0.0
-        };
-        gross - slippage - self.gas_usd
+    /// Proceeds in USD from selling `seize_eth` (WAD) into a fresh pool.
+    ///
+    /// A new pool per call keeps each grid cell independent; the liquidator is
+    /// assumed to face untouched depth rather than a book their peers already
+    /// moved.
+    fn proceeds_usd(&self, seize_eth: u128) -> f64 {
+        let mut pool = uni::Uniswapv3::new(uni::PoolConfig {
+            token0: ETH,
+            token1: USDC,
+            fee_bps: 30,
+            tick_spacing: 60,
+        });
+        // A pool starts at price 1.0, so it must be moved to the oracle price
+        // before any of its quotes mean anything.
+        let spx96 = encode_sqrt_price_x96(PRICE as f64);
+        if pool
+            .apply_historical(
+                0,
+                None,
+                json!({"kind": "initialize_pool", "sqrt_price_x96": spx96.to_string()}),
+            )
+            .is_err()
+        {
+            return 0.0;
+        }
+
+        let weth = self.pool_weth * WAD;
+        let usdc = self.pool_weth * PRICE * WAD;
+        if pool
+            .apply_historical(
+                0,
+                None,
+                json!({
+                    "kind": "add_liquidity",
+                    "token0": ETH.0, "token1": USDC.0,
+                    "amount0": weth.to_string(), "amount1": usdc.to_string()
+                }),
+            )
+            .is_err()
+        {
+            return 0.0;
+        }
+
+        match pool.execute(
+            0,
+            LIQUIDATOR,
+            ank_protocol::Action::Custom(json!({
+                "kind": "swap_exact_in",
+                "token_in": ETH.0,
+                "amount_in": seize_eth.to_string(),
+                "min_out": "0"
+            })),
+        ) {
+            Ok(out) => {
+                // The USDC leg of the delta is what the liquidator receives.
+                to_usd(out.delta.0.get(&USDC).copied().unwrap_or(0).unsigned_abs())
+            }
+            Err(_) => 0.0,
+        }
     }
 
-    fn will_act(&self, repay_usd: f64, seize_usd: f64) -> bool {
-        self.net_profit_usd(repay_usd, seize_usd) > self.min_profit_usd
+    /// Net profit: what the collateral actually sold for, less the debt repaid
+    /// and the cost of submitting.
+    fn net_profit_usd(&self, repay_usd: f64, seize_eth: u128) -> f64 {
+        self.proceeds_usd(seize_eth) - repay_usd - self.gas_usd
+    }
+
+    fn will_act(&self, repay_usd: f64, seize_eth: u128) -> bool {
+        self.net_profit_usd(repay_usd, seize_eth) > self.min_profit_usd
     }
 }
 
@@ -130,6 +192,12 @@ fn scenario(eth_price: u128, size: u128) -> Result<v4::AaveV4> {
     Ok(p)
 }
 
+/// `sqrt(price) * 2^96`, with both tokens at 18 decimals.
+fn encode_sqrt_price_x96(price: f64) -> u128 {
+    const Q96: f64 = 79_228_162_514_264_337_593_543_950_336.0; // 2^96
+    (price.sqrt() * Q96) as u128
+}
+
 fn to_usd(x: u128) -> f64 {
     x as f64 / WAD as f64
 }
@@ -152,13 +220,11 @@ fn evaluate(point: &Point) -> Result<Metrics> {
 
     let repay_usd = to_usd(repaid);
     let seize_usd = to_usd(seized) * PRICE as f64;
+    let proceeds = exec.proceeds_usd(seized);
+    // What the oracle said the collateral was worth, minus what it fetched.
+    let slip = (seize_usd - proceeds).max(0.0);
     let gross = seize_usd - repay_usd;
-    let slip = if exec.venue_depth_usd.is_finite() && exec.venue_depth_usd > 0.0 {
-        seize_usd * (seize_usd / (2.0 * exec.venue_depth_usd))
-    } else {
-        0.0
-    };
-    let net = exec.net_profit_usd(repay_usd, seize_usd);
+    let net = exec.net_profit_usd(repay_usd, seized);
 
     Ok(Metrics::new()
         .with("debt_usd", (DEBT_PER_UNIT * size) as f64)
@@ -167,7 +233,7 @@ fn evaluate(point: &Point) -> Result<Metrics> {
         .with("gross_usd", gross)
         .with("slippage_usd", slip)
         .with("net_usd", net)
-        .with("will_act", u32::from(exec.will_act(repay_usd, seize_usd))))
+        .with("will_act", u32::from(exec.will_act(repay_usd, seized))))
 }
 
 fn cell(row: &ank_sweep::Row, col: &str) -> f64 {
@@ -207,7 +273,7 @@ fn main() -> Result<()> {
     println!("swept {} cells", sweep.cell_count());
 
     heading("One liquidation at ETH $2,700, stressed execution");
-    println!("Gross bonus scales with size. Slippage scales with size SQUARED.\n");
+    println!("Gross bonus scales with size. Slippage grows faster than that.\n");
     println!(
         "{:>12}  {:>12}  {:>10}  {:>12}  {:>12}",
         "debt", "repay", "gross", "slippage", "net"
@@ -254,27 +320,31 @@ fn main() -> Result<()> {
     );
 
     heading("Reading it");
-    println!("Setting net = 0 and ignoring gas gives the closed form:");
+    println!("Both ends bind. Gas prices out the small positions: the bonus on a");
+    println!("$24k debt does not cover a $400 submission. Slippage prices out the");
+    println!("large ones, and it grows faster than the bonus does - doubling the");
+    println!("position roughly doubles the gross but more than triples the cost of");
+    println!("selling what was seized.");
     println!();
-    println!(
-        "    b\u{00b7}R  =  (R(1+b))^2 / 2D      =>      R_max  ~  2\u{00b7}b\u{00b7}D / (1+b)^2"
-    );
+    println!("Against a constant-product approximation the ceiling would look");
+    println!("considerably higher. A concentrated-liquidity pool depletes the");
+    println!("ticks near spot first, so realised impact runs ahead of the");
+    println!("closed-form estimate - which is why this quotes the curve instead.");
     println!();
-    println!("With b = 10% and stressed depth D = $1.5M that is ~$248k repaid.");
-    println!("Both ends bind: gas prices out small positions, slippage prices out");
-    println!("large ones, and going calm -> stressed collapses the ceiling without");
-    println!("a single protocol parameter changing.");
+    println!("Going calm -> stressed collapses the clearable band without a single");
+    println!("protocol parameter changing. It is entirely a venue property.");
 
     heading("What a risk owner does with this");
     println!("  - size borrow caps against venue depth, not against TVL");
     println!("  - one large position is far worse than many small ones with the");
-    println!("    same total debt, because the cost is quadratic");
+    println!("    same total debt, because the cost grows superlinearly");
     println!("  - re-derive the cap from stressed depth: depth is exactly what");
     println!("    disappears in the scenario where you need it");
     println!();
-    println!("Assumptions: first-order constant-product impact, one liquidator, no");
-    println!("competition, no partial fills, no MEV priority auction. Each of those");
-    println!("makes the real limit lower, not higher.");
+    println!("Assumptions: the seized collateral is sold in one shot into an");
+    println!("untouched pool, by a single liquidator, with no competition, no");
+    println!("partial fills and no MEV priority auction. Each of those makes the");
+    println!("real limit lower, not higher.");
 
     Ok(())
 }

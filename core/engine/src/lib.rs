@@ -49,8 +49,13 @@ mod fees_cfg {
     pub enum OnShortfall {
         /// Reject the tx **before** execution (only in precharge path).
         RejectTx,
-        /// Allow negative balance on the gas token.
-        AllowDebt,
+        /// Charge what the wallet can cover and continue.
+        ///
+        /// Balances are unsigned, so the charge stops at zero rather than
+        /// going negative. Whatever could not be paid is accumulated in
+        /// [`EngineMetrics::unpaid_gas_e18`] so the shortfall is visible
+        /// rather than silently absorbed.
+        ChargeWhatIsAvailable,
     }
 
     /// Full fee configuration.
@@ -91,6 +96,11 @@ pub struct EngineMetrics {
     pub txs_rejected_gas: u64,
     /// Txs that failed for any other reason (e.g. a protocol rejecting the action).
     pub txs_failed: u64,
+    /// Gas the wallet could not cover, in 1e18 units.
+    ///
+    /// Only accumulates under [`OnShortfall::ChargeWhatIsAvailable`]; balances
+    /// are unsigned, so this is the debt that would otherwise vanish.
+    pub unpaid_gas_e18: u128,
 }
 impl EngineMetrics {
     /// Increment gas-rejected tx counter.
@@ -100,6 +110,10 @@ impl EngineMetrics {
     /// Increment non-gas failure counter.
     pub fn inc_tx_failed(&mut self) {
         self.txs_failed = self.txs_failed.saturating_add(1);
+    }
+    /// Record gas that could not be paid from the wallet.
+    pub fn add_unpaid_gas(&mut self, amount_e18: u128) {
+        self.unpaid_gas_e18 = self.unpaid_gas_e18.saturating_add(amount_e18);
     }
 }
 
@@ -178,6 +192,9 @@ impl Engine {
             // Set only by the precharge path, so a protocol revert is not
             // miscounted as a gas shortfall.
             let mut gas_rejected = false;
+            // Gas the wallet could not cover; unsigned balances would otherwise
+            // absorb it without trace.
+            let mut unpaid: u128 = 0;
 
             let mut cb =
                 |stage: ExecStage, _tx: &Tx, out: Option<&ExecOutcome>| -> anyhow::Result<()> {
@@ -208,6 +225,7 @@ impl Engine {
                                     ));
                                 }
                                 // Deduct precharge (debt allowed if policy says so).
+                                unpaid = unpaid.saturating_add(pre.saturating_sub(have));
                                 w.set(cfg.gas_token, have.saturating_sub(pre));
                                 precharged_e18 = Some(pre);
                             }
@@ -243,11 +261,15 @@ impl Engine {
                                                 w.set(cfg.gas_token, cur.saturating_add(refund));
                                             } else if fee_e18 > pre {
                                                 let extra = fee_e18 - pre;
+                                                unpaid = unpaid
+                                                    .saturating_add(extra.saturating_sub(cur));
                                                 w.set(cfg.gas_token, cur.saturating_sub(extra));
                                             }
                                         }
                                         None => {
                                             // Post-charge exact used fee.
+                                            unpaid =
+                                                unpaid.saturating_add(fee_e18.saturating_sub(cur));
                                             w.set(cfg.gas_token, cur.saturating_sub(fee_e18));
                                         }
                                     }
@@ -259,6 +281,9 @@ impl Engine {
                 };
 
             let res = ank_exec::execute_tx_with_cb(protocols, ts, user, tx, &mut cb);
+            if unpaid > 0 {
+                metrics.add_unpaid_gas(unpaid);
+            }
             match res {
                 Ok(out) => outs.push(out),
                 Err(_e) => {

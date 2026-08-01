@@ -542,7 +542,7 @@ pub fn run_backtest_with(
             engine_step: engine.step_idx as u64,
             aave_dep_value_e18: dep,
             aave_debt_value_e18: debt,
-            hf_bps,
+            hf_bps: (hf_bps != ank_risk::NO_DEBT_HF_BPS).then_some(hf_bps),
             net_value_e18: net,
             gas_cost_usd,
         });

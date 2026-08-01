@@ -1,4 +1,4 @@
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, bail, Result};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
@@ -84,6 +84,16 @@ impl PriceFeed {
 
             let price_data =
                 api.get_ohlc_resampled(asset.clone(), start_ts, end_ts, interval_secs)?;
+
+            // With no points the feed emits no set_price events, so the run
+            // would proceed at whatever price the protocol was seeded with and
+            // report a flat line rather than an error.
+            if price_data.is_empty() {
+                bail!(
+                    "no {asset:?} price data in [{start_ts}..{end_ts}]; the requested \
+                     range is outside the dataset"
+                );
+            }
 
             println!(
                 "Loading {} price points for token {} ({:?}), ts=[{}..{}], interval={}s",

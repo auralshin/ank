@@ -258,3 +258,21 @@ fn the_gateway_url_targets_the_decentralised_network() {
     );
     assert!(!url.contains("api.thegraph.com/subgraphs/name"));
 }
+
+#[test]
+fn the_liquidation_bonus_is_converted_to_each_model_s_encoding() {
+    // Aave publishes `10_000 + bonus`, so 10500 is a 5% bonus. V3 stores the
+    // excess alone; passing the raw value through would grant 105%.
+    let snap = snapshot_from_response(&response(), 0, &opts().spoke("core")).unwrap();
+    let weth = snap.reserves.iter().find(|r| r.symbol == "WETH").unwrap();
+    assert_eq!(weth.liq_bonus_bps, 10_500, "snapshot keeps Aave's encoding");
+
+    let v3 = snap.to_events("aave-v3", TargetModel::V3).unwrap();
+    let bonus = v3
+        .iter()
+        .map(|(_, e)| &e.payload)
+        .find(|p| p["token"] == 1)
+        .and_then(|p| p["liq_bonus_bps"].as_u64())
+        .unwrap();
+    assert_eq!(bonus, 500, "V3 takes the excess over 100%, not the factor");
+}

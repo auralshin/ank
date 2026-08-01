@@ -17,5 +17,8 @@ ank-risk = { path = "../core/risk" }
 ank-sweep = { path = "../core/sweep" }
 ank-stochastic = { path = "../core/stochastic" }
 ank-data = { path = "../core/data" }
+ank-ingest = { path = "../core/ingest" }
+ank-replay = { path = "../core/replay" }
 ank-protocol-aave-v3 = { path = "../protocols/aave-v3" }
 ank-protocol-aave-v4 = { path = "../protocols/aave-v4" }
+ank-protocol-uniswap-v3 = { path = "../protocols/uniswap-v3" }

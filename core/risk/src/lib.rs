@@ -18,7 +18,7 @@
 //!   effective ticks-per-year when timestamps are present.
 
 use ank_common::num_str::{I128S, U128S, U64S};
-use ank_math::{liquidity_math, tick_math, wad_mul, Q96};
+use ank_math::{liquidity_math, mul_div_small, tick_math, wad_mul, Q96};
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "ts-bindings")]
 use ts_rs::TS;
@@ -27,6 +27,12 @@ use ts_rs::TS;
 const WAD_F64: f64 = 1e18;
 /// Default ticks per year when timestamps are absent (1s ticks × 365d).
 const TICKS_PER_YEAR: f64 = 31_536_000.0;
+/// Health factor reported for a position carrying no debt.
+///
+/// Ticks reporting this are excluded from the health-factor bounds; see
+/// [`RiskAccumulator::update`].
+pub const NO_DEBT_HF_BPS: u64 = u64::MAX;
+
 /// Seconds per day.
 const SECS_PER_DAY: u64 = 86_400;
 /// Days per (civil) year used for annualization.
@@ -41,6 +47,8 @@ const DAYS_PER_YEAR: f64 = 365.0;
 pub struct RiskAccumulator {
     /// Number of `update` observations (ticks).
     pub n: u64,
+    /// Ticks that carried debt, and so contributed to the health-factor bounds.
+    hf_observations: u64,
     /// Minimum observed health factor (bps).
     pub min_hf_bps: u64,
     /// Maximum observed health factor (bps).
@@ -159,16 +167,22 @@ impl RiskAccumulator {
         }
         self.last_ts = Some(ts_sec);
 
-        self.min_hf_bps = if self.n == 1 {
-            hf_bps
-        } else {
-            self.min_hf_bps.min(hf_bps)
-        };
-        self.max_hf_bps = if self.n == 1 {
-            hf_bps
-        } else {
-            self.max_hf_bps.max(hf_bps)
-        };
+        // A position with no debt reports an infinite health factor. Folding
+        // that into the bounds would make max_hf_bps report u64::MAX for any
+        // run that was ever debt-free, so those ticks are skipped.
+        if hf_bps != NO_DEBT_HF_BPS {
+            self.hf_observations += 1;
+            self.min_hf_bps = if self.hf_observations == 1 {
+                hf_bps
+            } else {
+                self.min_hf_bps.min(hf_bps)
+            };
+            self.max_hf_bps = if self.hf_observations == 1 {
+                hf_bps
+            } else {
+                self.max_hf_bps.max(hf_bps)
+            };
+        }
 
         if self.n == 1 {
             self.initial_net_e18 = net_value_e18;
@@ -650,7 +664,7 @@ pub fn compute_aave_values_from_views(
     let ltv_bps = if dep_val == 0 {
         0
     } else {
-        (debt_val.saturating_mul(10_000) / dep_val) as u64
+        mul_div_small(debt_val, 10_000, dep_val) as u64
     };
 
     // Use min liq_threshold_bps across reserves (conservative)
@@ -668,7 +682,7 @@ pub fn compute_aave_values_from_views(
         u64::MAX
     } else {
         // HF (bps) ≈ (CollateralValue * liq_threshold_bps) / DebtValue
-        (dep_val.saturating_mul(liq_threshold_bps) / debt_val) as u64
+        mul_div_small(dep_val, liq_threshold_bps, debt_val) as u64
     };
 
     (dep_val, debt_val, ltv_bps, hf_bps)

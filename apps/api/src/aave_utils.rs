@@ -1,6 +1,7 @@
 use ank_accounting::{TokenId, UserId};
 use ank_engine::Engine;
 use ank_exec::Tx;
+use ank_math::mul_div_small;
 use ank_protocol::Action;
 use anyhow::{anyhow, Result};
 
@@ -28,7 +29,7 @@ pub fn div_up(a: u128, b: u128) -> u128 {
 /// Calculate percentage in basis points
 #[inline]
 pub fn pct_bps(x: u128, bps: u64) -> u128 {
-    x.saturating_mul(bps as u128) / 10_000u128
+    mul_div_small(x, bps as u128, 10_000)
 }
 
 /// Simulate a token swap with fees using AAVE prices
@@ -53,8 +54,10 @@ pub fn wallet_swap_exact_in(
         return Err(anyhow!("zero price for swap"));
     }
 
-    // out = amount_in * price_in / price_out, then fee
-    let gross_out = amount_in.saturating_mul(px_in) / px_out;
+    // out = amount_in * price_in / price_out, then fee. The product overflows
+    // u128 at ordinary sizes (10e18 * 3000e18 already does), so it cannot be
+    // formed directly.
+    let gross_out = mul_div_small(amount_in, px_in, px_out);
     let net_out = pct_bps(gross_out, 10_000 - fee_bps);
 
     let bals = engine
@@ -82,5 +85,35 @@ pub fn mk_tx(to: impl Into<String>, v: serde_json::Value) -> Tx {
         to: to.into(),
         action: act(v),
         gas_limit: Some(300_000),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WAD: u128 = 1_000_000_000_000_000_000;
+
+    #[test]
+    fn a_swap_conversion_survives_ordinary_sizes() {
+        // 10 ETH at $3,000 into a $1 asset. Forming the product directly
+        // overflows u128 (1e19 * 3e21), which would silently truncate the
+        // output to a few hundred units.
+        let out = mul_div_small(10 * WAD, 3_000 * WAD, WAD);
+        assert_eq!(out, 30_000 * WAD);
+    }
+
+    #[test]
+    fn a_swap_conversion_is_exact_at_scale() {
+        // A whale-sized leg, well past where a naive product saturates.
+        let out = mul_div_small(1_000_000 * WAD, 3_000 * WAD, WAD);
+        assert_eq!(out, 3_000_000_000 * WAD);
+    }
+
+    #[test]
+    fn basis_points_do_not_overflow_on_large_amounts() {
+        assert_eq!(pct_bps(30_000 * WAD, 9_970), 29_910 * WAD);
+        assert_eq!(pct_bps(u128::MAX / 2, 10_000), u128::MAX / 2);
+        assert_eq!(pct_bps(1_000 * WAD, 0), 0);
     }
 }

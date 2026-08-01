@@ -154,9 +154,13 @@ impl MockPriceAPI {
             bail!("CSV has no rows for {}", asset.as_str());
         }
 
-        // Sort and de-duplicate by timestamp (keep the last row for duplicate ts)
+        // Sort, then keep the last row for a repeated timestamp so an appended
+        // correction wins. `dedup_by_key` keeps the first of a run, hence the
+        // reversal around it.
         price_data.sort_by_key(|p| p.timestamp);
+        price_data.reverse();
         price_data.dedup_by_key(|p| p.timestamp);
+        price_data.reverse();
 
         self.price_cache.insert(asset, price_data);
         Ok(())
@@ -389,5 +393,29 @@ mod tests {
         assert_eq!("ethereum".parse::<Asset>().unwrap(), Asset::ETH);
         assert_eq!("WETH".parse::<Asset>().unwrap(), Asset::ETH);
         assert!("INVALID".parse::<Asset>().is_err());
+    }
+}
+
+#[cfg(test)]
+mod dedup_tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn a_repeated_timestamp_keeps_the_last_row() {
+        let dir = TempDir::new().unwrap();
+        let prices = dir.path().join("prices");
+        std::fs::create_dir_all(&prices).unwrap();
+        // Same ts twice; the second is the correction that should survive.
+        std::fs::write(
+            prices.join("eth_consolidated.csv"),
+            "timestamp,open,high,low,close,volume\n\
+             100,1,1,1,10,1\n\
+             100,2,2,2,20,2\n",
+        )
+        .unwrap();
+
+        let mut api = MockPriceAPI::with_dir(dir.path());
+        assert_eq!(api.get_price(Asset::ETH, 100).unwrap(), 20.0);
     }
 }

@@ -71,6 +71,7 @@ Runnable, self-contained, and each prints a table you can read directly:
 
 ```bash
 cargo run -p ank-examples --example aave_v3_supply_borrow
+cargo run -p ank-examples --example aave_live_state
 cargo run -p ank-examples --example aave_v3_vs_v4
 cargo run -p ank-examples --example aave_v4_risk_premium
 cargo run -p ank-examples --example aave_v4_hub_spoke
@@ -82,6 +83,7 @@ cargo run --release -p ank-examples --example aave_v4_stress_monte_carlo
 | Example | What it shows |
 | --- | --- |
 | `aave_v3_supply_borrow` | The basics: supply, borrow, accrual, the LTV gate, a price crash |
+| `aave_live_state` | Hydrates a V4 market from a live deployment's reserve config, then stresses it |
 | `aave_v3_vs_v4` | The same position under both models — identical at zero risk, +$2,051/yr at 200% |
 | `aave_v4_risk_premium` | Three borrowers, same loan, different collateral — 5.13% vs 15.38% effective |
 | `aave_v4_hub_spoke` | Shared Hub liquidity, and how a credit line bounds one market's blast radius |
