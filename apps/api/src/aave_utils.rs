@@ -1,6 +1,7 @@
 use ank_accounting::{TokenId, UserId};
 use ank_engine::Engine;
 use ank_exec::Tx;
+use ank_math::mul_div_small;
 use ank_protocol::Action;
 use anyhow::{anyhow, Result};
 
@@ -9,7 +10,7 @@ pub fn aave_px_e18(engine: &Engine, aave_key: &str, token: u32) -> Option<u128> 
     let p = engine.protocols.get(aave_key)?;
     let m = p.view_market();
     m.get("reserves")
-        .and_then(|r| r.get(&token.to_string()))
+        .and_then(|r| r.get(token.to_string()))
         .and_then(|rv| rv.get("price_e18"))
         .and_then(|v| v.as_str())
         .and_then(|s| s.parse::<u128>().ok())
@@ -18,17 +19,15 @@ pub fn aave_px_e18(engine: &Engine, aave_key: &str, token: u32) -> Option<u128> 
 /// Division with ceiling (round up)
 #[inline]
 pub fn div_up(a: u128, b: u128) -> u128 {
-    if b == 0 {
-        0
-    } else {
-        a.saturating_add(b - 1) / b
-    }
+    a.saturating_add(b.saturating_sub(1))
+        .checked_div(b)
+        .unwrap_or(0)
 }
 
 /// Calculate percentage in basis points
 #[inline]
 pub fn pct_bps(x: u128, bps: u64) -> u128 {
-    x.saturating_mul(bps as u128) / 10_000u128
+    mul_div_small(x, bps as u128, 10_000)
 }
 
 /// Simulate a token swap with fees using AAVE prices
@@ -53,11 +52,12 @@ pub fn wallet_swap_exact_in(
         return Err(anyhow!("zero price for swap"));
     }
 
-    // out = amount_in * price_in / price_out, then fee
-    let gross_out = amount_in.saturating_mul(px_in) / px_out;
+    // out = amount_in * price_in / price_out, then fee. The product overflows
+    // u128 at ordinary sizes (10e18 * 3000e18 already does), so it cannot be
+    // formed directly.
+    let gross_out = mul_div_small(amount_in, px_in, px_out);
     let net_out = pct_bps(gross_out, 10_000 - fee_bps);
 
-    // mutate wallet
     let bals = engine
         .portfolios
         .get_mut(&user)
@@ -82,6 +82,52 @@ pub fn mk_tx(to: impl Into<String>, v: serde_json::Value) -> Tx {
     Tx {
         to: to.into(),
         action: act(v),
-        gas_limit: Some(300_000), // Default gas limit
+        gas_limit: Some(300_000),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WAD: u128 = 1_000_000_000_000_000_000;
+
+    #[test]
+    fn a_swap_conversion_survives_ordinary_sizes() {
+        // 10 ETH at $3,000 into a $1 asset. Forming the product directly
+        // overflows u128 (1e19 * 3e21), which would silently truncate the
+        // output to a few hundred units.
+        let out = mul_div_small(10 * WAD, 3_000 * WAD, WAD);
+        assert_eq!(out, 30_000 * WAD);
+    }
+
+    #[test]
+    fn a_swap_conversion_is_exact_at_scale() {
+        // A whale-sized leg, well past where a naive product saturates.
+        let out = mul_div_small(1_000_000 * WAD, 3_000 * WAD, WAD);
+        assert_eq!(out, 3_000_000_000 * WAD);
+    }
+
+    #[test]
+    fn basis_points_do_not_overflow_on_large_amounts() {
+        assert_eq!(pct_bps(30_000 * WAD, 9_970), 29_910 * WAD);
+        assert_eq!(pct_bps(u128::MAX / 2, 10_000), u128::MAX / 2);
+        assert_eq!(pct_bps(1_000 * WAD, 0), 0);
+    }
+}
+
+#[cfg(test)]
+mod div_up_tests {
+    use super::*;
+
+    #[test]
+    fn ceiling_division_rounds_up_and_survives_a_zero_divisor() {
+        assert_eq!(div_up(10, 3), 4);
+        assert_eq!(div_up(9, 3), 3, "an exact multiple must not round up");
+        assert_eq!(div_up(0, 3), 0);
+        assert_eq!(div_up(1, 1), 1);
+        // A zero divisor is undefined; returning 0 beats panicking.
+        assert_eq!(div_up(10, 0), 0);
+        assert_eq!(div_up(u128::MAX, 1), u128::MAX);
     }
 }

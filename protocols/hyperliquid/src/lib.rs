@@ -3,7 +3,7 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 use ank_accounting::{Timestamp, TokenId, UserId};
-use ank_math::{mul_bps_sat, mul_div_small, mul_div_wad, ray_mul_sat, wad_mul, wad_mul_sat, WAD};
+use ank_math::{mul_bps_sat, mul_div_small, mul_div_wad, ray_mul_sat, wad_mul_sat};
 use ank_protocol::{Action, Event, ExecOutcome, Protocol};
 
 #[cfg(feature = "ts-bindings")]
@@ -180,11 +180,6 @@ impl Hyperliquid {
             self.cfg.maint_margin_bps,
             pos_base_e18,
         )
-    }
-
-    #[inline]
-    fn fee_on_notional_e18(&self, notional_e18: u128) -> u128 {
-        mul_bps_sat(notional_e18, self.cfg.taker_fee_bps)
     }
 
     /// Apply symmetric funding between longs and shorts conserving total margin.
@@ -757,10 +752,13 @@ impl Protocol for Hyperliquid {
         let notional = self.notional_e18(abs);
         let req = self.margin_requirement_e18(u.pos_base_e18);
         // Keep legacy UI ratio: margin/req in bps (when req>0)
+        // No requirement means no position to be short against, so the ratio is
+        // unbounded. Otherwise go through mul_div: forming margin * 10_000
+        // first saturates for a large balance.
         let mr_bps: u64 = if req == 0 {
             u64::MAX
         } else {
-            ((u.margin_e18.saturating_mul(10_000u128)) / req) as u64
+            mul_div_small(u.margin_e18, 10_000, req).min(u64::MAX as u128) as u64
         };
 
         serde_json::json!({

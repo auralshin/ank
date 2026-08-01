@@ -5,7 +5,15 @@ use std::fmt;
 use std::fs;
 use std::path::PathBuf;
 
+/// Data directory baked in at compile time, used when `ANK_DATA_DIR` is unset.
 const DEFAULT_DATA_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/data");
+
+/// Resolve the dataset root: `ANK_DATA_DIR` if set, else the bundled seed data.
+pub fn resolve_data_dir() -> PathBuf {
+    std::env::var_os("ANK_DATA_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_DATA_DIR))
+}
 
 #[inline]
 fn normalize_epoch(ts: u64) -> u64 {
@@ -45,8 +53,10 @@ impl fmt::Display for Asset {
     }
 }
 
-impl Asset {
-    pub fn from_str(s: &str) -> Result<Self> {
+impl std::str::FromStr for Asset {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> Result<Self> {
         match s.to_uppercase().as_str() {
             "ETH" | "ETHEREUM" | "WETH" => Ok(Asset::ETH),
             "BTC" | "BITCOIN" | "WBTC" => Ok(Asset::BTC),
@@ -56,7 +66,9 @@ impl Asset {
             _ => Err(anyhow!("Unsupported asset: {}", s)),
         }
     }
+}
 
+impl Asset {
     pub fn as_str(&self) -> &'static str {
         match self {
             Asset::ETH => "ETH",
@@ -72,23 +84,24 @@ impl Asset {
     }
 }
 
+impl Default for MockPriceAPI {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 pub struct MockPriceAPI {
     price_cache: HashMap<Asset, Vec<PriceData>>,
     data_dir: PathBuf,
 }
 
 impl MockPriceAPI {
-    /// Create a new MockPriceAPI instance with hardcoded data directory
+    /// Create a new MockPriceAPI reading from [`resolve_data_dir`].
     pub fn new() -> Self {
         Self {
             price_cache: HashMap::new(),
-            data_dir: PathBuf::from(DEFAULT_DATA_DIR),
+            data_dir: resolve_data_dir(),
         }
-    }
-
-    /// Get the hardcoded data directory path
-    fn data_dir(&self) -> PathBuf {
-        self.data_dir.clone()
     }
 
     fn csv_path_for(&self, asset: &Asset) -> PathBuf {
@@ -141,9 +154,13 @@ impl MockPriceAPI {
             bail!("CSV has no rows for {}", asset.as_str());
         }
 
-        // Sort and de-duplicate by timestamp (keep the last row for duplicate ts)
+        // Sort, then keep the last row for a repeated timestamp so an appended
+        // correction wins. `dedup_by_key` keeps the first of a run, hence the
+        // reversal around it.
         price_data.sort_by_key(|p| p.timestamp);
+        price_data.reverse();
         price_data.dedup_by_key(|p| p.timestamp);
+        price_data.reverse();
 
         self.price_cache.insert(asset, price_data);
         Ok(())
@@ -284,7 +301,6 @@ impl MockPriceAPI {
                 break;
             }
 
-            // Accumulate row into current bucket
             if open.is_none() {
                 open = Some(r.open);
             }
@@ -337,7 +353,6 @@ mod tests {
 
     #[tokio::test]
     async fn test_mock_price_api() {
-        // Create temp directory for consolidated data files
         let temp_dir = TempDir::new().unwrap();
         let data_dir = temp_dir.path().join("data/prices");
         std::fs::create_dir_all(&data_dir).unwrap();
@@ -346,18 +361,16 @@ mod tests {
         let sample_data = "timestamp,open,high,low,close,volume\n1704067200,3000.0,3100.0,2950.0,3050.0,1000000.0\n";
         std::fs::write(data_dir.join("eth_consolidated.csv"), sample_data).unwrap();
 
-        let mut api = MockPriceAPI::new();
+        // Point the API at the temp fixture, not the ambient data dir.
+        let mut api = MockPriceAPI::with_dir(temp_dir.path().join("data"));
 
-        // Test price retrieval
         let price = api.get_price(Asset::ETH, 1704067200).unwrap();
         assert_eq!(price, 3050.0);
 
-        // Test direct access methods
         let eth_asset = Asset::ETH;
         let direct_price = api.get_price(eth_asset, 1704067200).unwrap();
         assert_eq!(price, direct_price);
 
-        // Test historical data
         let historical = api
             .get_ohlc_range(Asset::ETH, 1704067200, 1704067200 + 3600)
             .unwrap();
@@ -376,9 +389,33 @@ mod tests {
 
     #[test]
     fn test_asset_parsing() {
-        assert_eq!(Asset::from_str("ETH").unwrap(), Asset::ETH);
-        assert_eq!(Asset::from_str("ethereum").unwrap(), Asset::ETH);
-        assert_eq!(Asset::from_str("WETH").unwrap(), Asset::ETH);
-        assert!(Asset::from_str("INVALID").is_err());
+        assert_eq!("ETH".parse::<Asset>().unwrap(), Asset::ETH);
+        assert_eq!("ethereum".parse::<Asset>().unwrap(), Asset::ETH);
+        assert_eq!("WETH".parse::<Asset>().unwrap(), Asset::ETH);
+        assert!("INVALID".parse::<Asset>().is_err());
+    }
+}
+
+#[cfg(test)]
+mod dedup_tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn a_repeated_timestamp_keeps_the_last_row() {
+        let dir = TempDir::new().unwrap();
+        let prices = dir.path().join("prices");
+        std::fs::create_dir_all(&prices).unwrap();
+        // Same ts twice; the second is the correction that should survive.
+        std::fs::write(
+            prices.join("eth_consolidated.csv"),
+            "timestamp,open,high,low,close,volume\n\
+             100,1,1,1,10,1\n\
+             100,2,2,2,20,2\n",
+        )
+        .unwrap();
+
+        let mut api = MockPriceAPI::with_dir(dir.path());
+        assert_eq!(api.get_price(Asset::ETH, 100).unwrap(), 20.0);
     }
 }

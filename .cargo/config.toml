@@ -2,5 +2,10 @@
 [target.wasm32-unknown-unknown]
 rustflags = ['--cfg', 'getrandom_backend="wasm_js"']
 
+# Cargo only reads aliases from .cargo/config.toml; an [alias] table in
+# Cargo.toml is silently ignored.
+[alias]
+ts = "test --features ts-bindings -p ank-accounting -p ank-protocol -p ank-exec -p ank-engine -p ank-oracle -p ank-risk -p ank-protocol-aave-v3 -p ank-protocol-uniswap-v3 -p ank-protocol-pendle -p ank-protocol-lido"
+
 [env]
 TS_RS_EXPORT_DIR = { value = "bindings/sdk/types", relative = true }

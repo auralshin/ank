@@ -184,10 +184,8 @@ impl Protocol for Lido {
                         out.delta.0.insert(self.cfg.token_in, -(amount as i128));
                         out.delta.0.insert(self.cfg.token_out, amount as i128);
                         out.gas_used = U64S(80_000); // Typical Lido wrap gas cost
-                        out.events.push(Event::Info(format!(
-                            "wrap amount={}",
-                            amount
-                        )));
+                        out.events
+                            .push(Event::Info(format!("wrap amount={}", amount)));
                     }
                 }
             }

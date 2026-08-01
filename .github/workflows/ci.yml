@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: build & test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --workspace --all-targets
+
+      - name: Test
+        run: cargo test --workspace --no-fail-fast
+
+      # The seed dataset must keep a fresh clone runnable with no setup.
+      - name: Verify the API serves from a clean checkout
+        run: |
+          cargo run -p ank-api &
+          for i in $(seq 1 30); do
+            curl -sf localhost:8080/ >/dev/null && break
+            sleep 1
+          done
+          curl -sf localhost:8080/ | grep -q 'ank-api OK'
+          curl -sf 'localhost:8080/prices/ETH?timestamp=1704067200' | grep -q '"symbol":"ETH"'
+          kill %1
+
+  lint:
+    name: fmt & clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+  bindings:
+    name: typescript bindings
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Generate
+        run: TS_RS_EXPORT_DIR="$(pwd)/bindings/types" cargo ts
+
+      - name: Check something was emitted
+        run: test "$(ls bindings/types | wc -l)" -gt 0

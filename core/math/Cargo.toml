@@ -8,5 +8,9 @@ ts-rs = { workspace = true, optional = true }
 num-bigint = "0.4"
 num-traits = "0.2"
 num-integer = "0.1"
+[dev-dependencies]
+num-bigint = "0.4"
+num-traits = "0.2"
+
 [features]
 ts-bindings = ["dep:ts-rs"]

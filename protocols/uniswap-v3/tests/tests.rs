@@ -343,3 +343,51 @@ fn bootstrap_shares_match_integer_sqrt() {
     );
     assert_eq!(u["position_count"], 1, "Should have one position");
 }
+
+#[test]
+fn initialize_pool_sets_the_price_and_tick() {
+    // A pool starts at 1.0, so any market at a realistic price must be
+    // initialised before its quotes mean anything.
+    use ank_math::tick_math;
+    let mut p = ank_protocol_uniswap_v3::Uniswapv3::new(ank_protocol_uniswap_v3::PoolConfig {
+        token0: ank_accounting::TokenId(1),
+        token1: ank_accounting::TokenId(2),
+        fee_bps: 30,
+        tick_spacing: 60,
+    });
+
+    // sqrt(2700) * 2^96
+    let target = (2_700f64.sqrt() * 79_228_162_514_264_337_593_543_950_336.0) as u128;
+    ank_protocol::Protocol::apply_historical(
+        &mut p,
+        0,
+        None,
+        serde_json::json!({"kind":"initialize_pool","sqrt_price_x96":target.to_string()}),
+    )
+    .unwrap();
+
+    let mkt = ank_protocol::Protocol::view_market(&p);
+    let got: u128 = mkt["sqrt_price_x96"].as_str().unwrap().parse().unwrap();
+    assert_eq!(got, target);
+
+    // The cached tick must agree with the price it was set from.
+    let want_tick = tick_math::get_tick_at_sqrt_ratio(target).unwrap();
+    assert_eq!(mkt["current_tick"].as_i64().unwrap() as i32, want_tick);
+}
+
+#[test]
+fn a_zero_price_is_rejected() {
+    let mut p = ank_protocol_uniswap_v3::Uniswapv3::new(ank_protocol_uniswap_v3::PoolConfig {
+        token0: ank_accounting::TokenId(1),
+        token1: ank_accounting::TokenId(2),
+        fee_bps: 30,
+        tick_spacing: 60,
+    });
+    assert!(ank_protocol::Protocol::apply_historical(
+        &mut p,
+        0,
+        None,
+        serde_json::json!({"kind":"initialize_pool","sqrt_price_x96":"0"}),
+    )
+    .is_err());
+}

@@ -136,8 +136,8 @@ pub fn apply_rows_at_ts(
 ) -> Result<()> {
     let frame: Vec<_> = events
         .iter()
+        .filter(|&(_, ev)| ev.ts == at_ts)
         .cloned()
-        .filter(|(_, ev)| ev.ts == at_ts)
         .collect();
     if frame.is_empty() {
         return Ok(());

@@ -12,5 +12,8 @@ serde.workspace = true
 indexmap.workspace = true
 ts-rs = { workspace = true, optional = true }
 
+[dev-dependencies]
+serde_json.workspace = true
+
 [features]
 ts-bindings = ["dep:ts-rs"]

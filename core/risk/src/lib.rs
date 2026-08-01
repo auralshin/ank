@@ -18,7 +18,7 @@
 //!   effective ticks-per-year when timestamps are present.
 
 use ank_common::num_str::{I128S, U128S, U64S};
-use ank_math::{liquidity_math, tick_math, wad_mul, Q96};
+use ank_math::{liquidity_math, mul_div_small, tick_math, wad_mul, Q96};
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "ts-bindings")]
 use ts_rs::TS;
@@ -26,7 +26,13 @@ use ts_rs::TS;
 /// Floating-point WAD scale (`1e18`) for conversions.
 const WAD_F64: f64 = 1e18;
 /// Default ticks per year when timestamps are absent (1s ticks × 365d).
-const TICKS_PER_YEAR: f64 = 31_536_000.0; // assume 1s per tick (365d)
+const TICKS_PER_YEAR: f64 = 31_536_000.0;
+/// Health factor reported for a position carrying no debt.
+///
+/// Ticks reporting this are excluded from the health-factor bounds; see
+/// [`RiskAccumulator::update`].
+pub const NO_DEBT_HF_BPS: u64 = u64::MAX;
+
 /// Seconds per day.
 const SECS_PER_DAY: u64 = 86_400;
 /// Days per (civil) year used for annualization.
@@ -41,6 +47,8 @@ const DAYS_PER_YEAR: f64 = 365.0;
 pub struct RiskAccumulator {
     /// Number of `update` observations (ticks).
     pub n: u64,
+    /// Ticks that carried debt, and so contributed to the health-factor bounds.
+    hf_observations: u64,
     /// Minimum observed health factor (bps).
     pub min_hf_bps: u64,
     /// Maximum observed health factor (bps).
@@ -74,10 +82,6 @@ pub struct RiskAccumulator {
     first_ts: Option<u64>,
     last_ts: Option<u64>,
 }
-
-// ------------------------------
-// JSON/TS-FACING SUMMARY (newtypes)
-// ------------------------------
 
 /// Compact summary produced by [`RiskAccumulator::finalize`].
 ///
@@ -163,18 +167,23 @@ impl RiskAccumulator {
         }
         self.last_ts = Some(ts_sec);
 
-        self.min_hf_bps = if self.n == 1 {
-            hf_bps
-        } else {
-            self.min_hf_bps.min(hf_bps)
-        };
-        self.max_hf_bps = if self.n == 1 {
-            hf_bps
-        } else {
-            self.max_hf_bps.max(hf_bps)
-        };
+        // A position with no debt reports an infinite health factor. Folding
+        // that into the bounds would make max_hf_bps report u64::MAX for any
+        // run that was ever debt-free, so those ticks are skipped.
+        if hf_bps != NO_DEBT_HF_BPS {
+            self.hf_observations += 1;
+            self.min_hf_bps = if self.hf_observations == 1 {
+                hf_bps
+            } else {
+                self.min_hf_bps.min(hf_bps)
+            };
+            self.max_hf_bps = if self.hf_observations == 1 {
+                hf_bps
+            } else {
+                self.max_hf_bps.max(hf_bps)
+            };
+        }
 
-        // Initialize equity series bounds
         if self.n == 1 {
             self.initial_net_e18 = net_value_e18;
             self.last_net_e18 = net_value_e18;
@@ -184,7 +193,6 @@ impl RiskAccumulator {
             return 0;
         }
 
-        // Drawdown tracking
         if net_value_e18 > self.running_peak_e18 {
             self.running_peak_e18 = net_value_e18;
         }
@@ -219,7 +227,6 @@ impl RiskAccumulator {
             self.wins += 1;
         }
 
-        // advance equity state
         self.last_net_e18 = net_value_e18;
         self.terminal_net_e18 = net_value_e18;
 
@@ -233,7 +240,6 @@ impl RiskAccumulator {
     #[inline]
     #[must_use]
     pub fn finalize(&self) -> RiskSummary {
-        // Per-tick stdev
         let stdev_per_tick = if self.ret_n > 1 {
             (self.ret_m2 / ((self.ret_n - 1) as f64)).sqrt()
         } else {
@@ -424,7 +430,6 @@ impl RiskAccumulatorUsd {
         let ts_sec: u64 = if ts > 100_000_000_000 { ts / 1000 } else { ts };
         let usd = (net_value_e18 as f64) / WAD_F64;
 
-        // ticks / time window
         self.ticks += 1;
         if self.first_ts.is_none() {
             self.first_ts = Some(ts_sec);
@@ -435,7 +440,6 @@ impl RiskAccumulatorUsd {
         }
         self.terminal_usd = usd;
 
-        // HF extrema
         if self.ticks == 1 {
             self.min_hf_bps = hf_bps;
             self.max_hf_bps = hf_bps;
@@ -462,13 +466,11 @@ impl RiskAccumulatorUsd {
                 self.day_close_usd = usd;
             }
             Some(d) if d == day_key => {
-                // same day, update close
                 self.day_close_usd = usd;
             }
             Some(prev) => {
                 // day rolled → finalize previous day
                 self.daily_close(prev, self.day_close_usd);
-                // reset for new day
                 self.cur_day = Some(day_key);
                 self.day_close_usd = usd;
             }
@@ -478,7 +480,6 @@ impl RiskAccumulatorUsd {
     }
 
     fn daily_close(&mut self, day_key: u64, close_usd: f64) {
-        // compute daily return vs previous day close
         if let Some(prev) = self.prev_day_close_usd {
             let r = if prev > 0.0 {
                 (close_usd / prev) - 1.0
@@ -519,7 +520,6 @@ impl RiskAccumulatorUsd {
         }
         let days = self.daily_closes.len() as u64;
 
-        // stats (log returns)
         let (mean_log, std_log) = mean_std(&log_rets);
         let downside_log = std_downside(&log_rets); // downside std of negative log rets (vs 0)
         let vol_annual = std_log * DAYS_PER_YEAR.sqrt();
@@ -534,7 +534,6 @@ impl RiskAccumulatorUsd {
             0.0
         };
 
-        // PnL horizon (years from timestamps)
         let initial = self.initial_usd.unwrap_or(0.0);
         let terminal = self.terminal_usd;
 
@@ -551,7 +550,6 @@ impl RiskAccumulatorUsd {
             _ => 0.0,
         };
 
-        // Time-based APR/APY
         let (apr, apy) = if years > 0.0 && initial > 0.0 && terminal > 0.0 {
             let ln_total = (terminal / initial).ln(); // cumulative log return
             let apr = total_ret / years; // linearized
@@ -587,8 +585,6 @@ impl RiskAccumulatorUsd {
         }
     }
 }
-
-// helpers for USD/daily stats
 
 #[inline]
 fn mean_std(xs: &[f64]) -> (f64, f64) {
@@ -668,7 +664,7 @@ pub fn compute_aave_values_from_views(
     let ltv_bps = if dep_val == 0 {
         0
     } else {
-        (debt_val.saturating_mul(10_000) / dep_val) as u64
+        mul_div_small(debt_val, 10_000, dep_val) as u64
     };
 
     // Use min liq_threshold_bps across reserves (conservative)
@@ -686,7 +682,7 @@ pub fn compute_aave_values_from_views(
         u64::MAX
     } else {
         // HF (bps) ≈ (CollateralValue * liq_threshold_bps) / DebtValue
-        (dep_val.saturating_mul(liq_threshold_bps) / debt_val) as u64
+        mul_div_small(dep_val, liq_threshold_bps, debt_val) as u64
     };
 
     (dep_val, debt_val, ltv_bps, hf_bps)
@@ -735,7 +731,6 @@ pub fn compute_uniswap_values_from_views(
         (sp * sp * 1e18) as u128
     };
 
-    // If explicit prices are supplied, you may override here (optional):
     let token0_price_e18 = uniswap_market
         .get("token0_price_e18")
         .map(parse_units)
@@ -781,11 +776,10 @@ pub fn compute_uniswap_values_from_views(
             };
 
             // Value in USD e18
-            let v0 = wad_mul(amt0, token0_price_e18); // e18
-            let v1 = wad_mul(amt1, token1_price_e18); // e18
+            let v0 = wad_mul(amt0, token0_price_e18);
+            let v1 = wad_mul(amt1, token1_price_e18);
             liquidity_val = liquidity_val.saturating_add(v0).saturating_add(v1);
 
-            // Fees (use fees_owed_* names from your Position)
             let f0 = pos
                 .get("fees_owed_0")
                 .and_then(|v| v.as_str())

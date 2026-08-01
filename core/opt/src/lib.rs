@@ -8,6 +8,7 @@
 //! ## Quickstart
 //! ```rust
 //! # use ank_opt::*;
+//! # fn main() -> anyhow::Result<()> {
 //! let space = Space::new()
 //!     .real("ltv", 0.30, 0.70).log(false)
 //!     .int("rebalance_secs", 60, 3600).step(60)
@@ -30,6 +31,8 @@
 //! );
 //! let res = opt.run(&mut MyObj, &space, Budget::trials(100).and_max_time_ms(10_000))?;
 //! assert!(res.best.score.is_finite());
+//! # Ok(())
+//! # }
 //! ```
 
 use anyhow::Result;
@@ -288,7 +291,7 @@ pub enum Algo {
 impl Algo {
     /// Create grid search.
     pub fn grid() -> Self {
-        Self::Grid(Grid::default())
+        Self::Grid(Grid)
     }
     /// Create random search.
     pub fn random(seed: u64) -> Self {
@@ -305,6 +308,20 @@ impl Algo {
     /// Convert builder to Algo.
     pub fn into(self) -> Self {
         self
+    }
+}
+
+// `Algo::ga`/`Algo::de` hand back builders, and `Optimizer::new` takes
+// `impl Into<Algo>` — without these the two algorithms cannot be passed to it.
+impl From<GA> for Algo {
+    fn from(g: GA) -> Self {
+        Algo::GA(g)
+    }
+}
+
+impl From<DE> for Algo {
+    fn from(d: DE) -> Self {
+        Algo::DE(d)
     }
 }
 
@@ -649,7 +666,6 @@ impl Optimizer {
                 }
             }
             Algo::GA(ga) => {
-                // init pop via random
                 let mut rnd = Random::new(ga.rng.clone().random());
                 let mut pop: Vec<(Params, f64, u64)> = (0..ga.pop)
                     .map(|_| {
@@ -661,7 +677,6 @@ impl Optimizer {
                     })
                     .collect();
 
-                // keep history
                 for (p, s, r_) in &pop {
                     trials.push(Trial {
                         id,
@@ -672,7 +687,6 @@ impl Optimizer {
                     id += 1;
                 }
 
-                // evolve
                 for _ in 0..ga.gens {
                     if let Some(d) = deadline {
                         if Instant::now() > d {
@@ -813,11 +827,15 @@ impl Optimizer {
             }
         }
 
+        // A budget that permits no evaluations leaves nothing to report;
+        // erroring beats panicking on a caller's degenerate input.
         let best = trials
             .iter()
             .cloned()
             .max_by(|a, b| a.score.total_cmp(&b.score))
-            .unwrap();
+            .ok_or_else(|| {
+                anyhow::anyhow!("no trials were evaluated; the budget permitted none")
+            })?;
         Ok(OptResult {
             best,
             history: trials,

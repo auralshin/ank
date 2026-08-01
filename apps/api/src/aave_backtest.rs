@@ -5,7 +5,7 @@ use ank_accounting::{Balances, TokenId, UserId};
 use ank_engine::Engine;
 use ank_risk::{compute_aave_values_from_views, RiskAccumulator};
 
-use crate::aave_strategy::create_strategy;
+use crate::aave_strategy::StrategyRegistry;
 use crate::aave_utils::{aave_px_e18, div_up, mk_tx, pct_bps, wallet_swap_exact_in};
 use crate::prices::PriceFeed;
 use crate::registry::{build_fees_config, build_registry};
@@ -30,6 +30,9 @@ fn tokens_needed_for_aave(strategy: &StrategyConfig) -> Vec<u32> {
             debt_token,
             ..
         } => vec![*collateral_token, *debt_token],
+        // A custom strategy declares its own tokens through the wallet seed;
+        // there is nothing to infer here.
+        Custom { .. } => vec![],
     };
     v.sort_unstable();
     v.dedup();
@@ -141,7 +144,6 @@ fn ensure_aave_reserves_for_strategy(engine: &mut Engine, req: &BacktestRequest)
 
 struct Pids {
     aave: String,
-    lido: String,
 }
 
 fn resolve_pids(req: &BacktestRequest) -> Pids {
@@ -151,11 +153,6 @@ fn resolve_pids(req: &BacktestRequest) -> Pids {
             .aave_id
             .clone()
             .unwrap_or_else(|| "aave-v3".to_string()),
-        lido: req
-            .protocol_ids
-            .lido_id
-            .clone()
-            .unwrap_or_else(|| "lido".to_string()),
     }
 }
 
@@ -163,9 +160,20 @@ fn mk_bundle(txs: Vec<Tx>) -> TxBundle {
     TxBundle { txs }
 }
 
+/// Run a backtest using only the built-in strategies.
 pub fn run_backtest(req: BacktestRequest) -> Result<BacktestResponse> {
-    // 1) Engine + wallet
-    let registry = build_registry();
+    run_backtest_with(req, &StrategyRegistry::new())
+}
+
+/// Run a backtest, resolving [`StrategyConfig::Custom`] through `strategies`.
+///
+/// This is the entry point for embedding applications that supply their own
+/// strategy implementations.
+pub fn run_backtest_with(
+    req: BacktestRequest,
+    strategies: &StrategyRegistry,
+) -> Result<BacktestResponse> {
+    let registry = build_registry(None);
 
     let mut portfolios = IndexMap::<UserId, Balances>::new();
     let mut b = Balances::default();
@@ -175,19 +183,17 @@ pub fn run_backtest(req: BacktestRequest) -> Result<BacktestResponse> {
     }
 
     // Ensure ETH is available for gas fees
-    // Get gas price from simulation config or use default
     let gas_price_gwei = req
         .simulation
         .as_ref()
         .map(|s| s.gas_price_gwei)
-        .unwrap_or(20); // Default 20 gwei
+        .unwrap_or(20);
 
     // Calculate minimum ETH needed for gas (estimate 100 transactions * 200k gas each)
-    let estimated_gas_total = 100u128 * 200_000u128; // Conservative estimate
+    let estimated_gas_total = 100u128 * 200_000u128;
     let gas_cost_wei = estimated_gas_total * (gas_price_gwei as u128) * 1_000_000_000u128; // Convert gwei to wei
     let min_eth_for_gas = gas_cost_wei.max(1_000_000_000_000_000_000u128); // At least 1 ETH
 
-    // Ensure user has sufficient ETH for gas fees
     let current_eth = b.get(TokenId(1));
     if current_eth < min_eth_for_gas {
         b.set(TokenId(1), min_eth_for_gas);
@@ -202,14 +208,11 @@ pub fn run_backtest(req: BacktestRequest) -> Result<BacktestResponse> {
 
     let mut engine = Engine::new(registry, req.start_ts);
 
-    // Configure fees
     #[cfg(feature = "fees")]
     engine.set_fees(Some(build_fees_config()));
 
-    // Set initial portfolios
     engine.portfolios = portfolios;
 
-    // 2) Ensure Aave reserves exist for the strategy tokens
     ensure_aave_reserves_for_strategy(&mut engine, &req)?;
 
     let pids = resolve_pids(&req);
@@ -219,7 +222,6 @@ pub fn run_backtest(req: BacktestRequest) -> Result<BacktestResponse> {
         pids.aave
     );
 
-    // 3) If constant prices, push them into Aave now; also apply rates if provided
     if let PriceConfig::Constant { tokens_e18 } = &req.price_config {
         let aave_key = &pids.aave;
         let mut have = existing_reserves(&engine, aave_key);
@@ -269,7 +271,6 @@ pub fn run_backtest(req: BacktestRequest) -> Result<BacktestResponse> {
                 )?;
             }
 
-            // Apply custom rates if provided
             if let Some(rates_config) = &req.rates_config {
                 let mut rate_ops = Vec::new();
                 for (sym, rate_str) in &rates_config.variable_borrow_rates {
@@ -292,7 +293,7 @@ pub fn run_backtest(req: BacktestRequest) -> Result<BacktestResponse> {
         }
     }
 
-    // 4) Price feed for simulated/historical modes (Aave remains the sink)
+    // Price feed for simulated/historical modes (Aave remains the sink)
     let feed = match &req.price_config {
         PriceConfig::Constant { .. } => None,
         PriceConfig::Historical { .. } => {
@@ -302,7 +303,6 @@ pub fn run_backtest(req: BacktestRequest) -> Result<BacktestResponse> {
         other => Some(PriceFeed::new(other)?),
     };
 
-    // 5) Timeline
     let steps_budget = req.steps;
     let timeline: Vec<u64> = if let Some(f) = &feed {
         if f.timepoints().is_empty() {
@@ -323,8 +323,7 @@ pub fn run_backtest(req: BacktestRequest) -> Result<BacktestResponse> {
     let mut risk_accumulator = RiskAccumulator::default();
     let mut total_gas_cost_usd = 0.0;
 
-    // Create strategy instance
-    let mut strategy = create_strategy(&req.strategy);
+    let mut strategy = strategies.create(&req.strategy)?;
 
     for (i, ts) in timeline.iter().enumerate() {
         engine.ts = *ts;
@@ -337,7 +336,6 @@ pub fn run_backtest(req: BacktestRequest) -> Result<BacktestResponse> {
             f.apply_at(&mut engine.protocols, *ts)?;
         }
 
-        // Build actions for this step using modular strategy
         let is_first_tick = i == 0;
         let mut txs =
             strategy.execute_tick(&engine, &req, is_first_tick, *ts, &mut last_rebalance_ts)?;
@@ -356,7 +354,6 @@ pub fn run_backtest(req: BacktestRequest) -> Result<BacktestResponse> {
         {
             let aave = aave_id.as_ref().unwrap_or(&pids.aave);
 
-            // Handle swap for short_via_swap mode
             if matches!(mode, LeverageMode::ShortViaSwap) && !is_first_tick {
                 if let Some(debt_balance) = engine
                     .portfolios
@@ -364,7 +361,6 @@ pub fn run_backtest(req: BacktestRequest) -> Result<BacktestResponse> {
                     .map(|bals| bals.get(TokenId(*debt_token)))
                     .filter(|&balance| balance > 0)
                 {
-                    // We have debt tokens in wallet - swap them to collateral and deposit
                     let out_coll = wallet_swap_exact_in(
                         &mut engine,
                         req.user,
@@ -392,7 +388,7 @@ pub fn run_backtest(req: BacktestRequest) -> Result<BacktestResponse> {
 
                     let hi = target_ltv_bps.saturating_add(*band_bps);
 
-                    if can_rebalance && dep_val > 0 && (ltv_bps_now as u64) > hi {
+                    if can_rebalance && dep_val > 0 && ltv_bps_now > hi {
                         let target_debt_val = pct_bps(dep_val, *target_ltv_bps);
                         let excess_val = debt_val.saturating_sub(target_debt_val);
 
@@ -404,7 +400,6 @@ pub fn run_backtest(req: BacktestRequest) -> Result<BacktestResponse> {
                             if coll_px > 0 && debt_px > 0 {
                                 let repay_units_need = div_up(excess_val, debt_px);
 
-                                // Check if we already have debt tokens to repay
                                 let have_debt = engine
                                     .portfolios
                                     .get(&req.user)
@@ -412,7 +407,6 @@ pub fn run_backtest(req: BacktestRequest) -> Result<BacktestResponse> {
                                     .unwrap_or(0);
 
                                 if have_debt < repay_units_need {
-                                    // Need to withdraw and swap
                                     let need_more = repay_units_need.saturating_sub(have_debt);
                                     let withdraw_coll_units = div_up(excess_val, coll_px);
 
@@ -460,18 +454,16 @@ pub fn run_backtest(req: BacktestRequest) -> Result<BacktestResponse> {
         };
         let _outs = engine.tick_with_bundles(req.user, bundles)?;
 
-        // Calculate gas costs for executed transactions
         let gas_cost_usd = if !txs.is_empty() {
             let gas_price_gwei = req
                 .simulation
                 .as_ref()
                 .map(|s| s.gas_price_gwei)
-                .unwrap_or(20); // Default 20 gwei
+                .unwrap_or(20);
 
             // Get ETH price for gas cost calculation (assume ETH is token 1)
             let eth_price_e18 = maybe_price_from_constant_cfg(1, &req)
                 .or_else(|| {
-                    // Try to get current ETH price from engine/oracle if available
                     engine.protocols.get(&pids.aave).and_then(|aave| {
                         let market = aave.view_market();
                         market
@@ -490,21 +482,16 @@ pub fn run_backtest(req: BacktestRequest) -> Result<BacktestResponse> {
             // Calculate total gas used (estimate based on transaction types)
             let total_gas_limit: u64 = txs
                 .iter()
-                .map(|tx| {
-                    // Estimate gas usage based on transaction type
-                    match tx.action {
-                        Action::Custom(ref v) => {
-                            match v.get("kind").and_then(|k| k.as_str()) {
-                                Some("deposit") => 150_000,
-                                Some("withdraw") => 180_000,
-                                Some("borrow") => 200_000,
-                                Some("repay") => 150_000,
-                                Some("swap") => 250_000,
-                                _ => 200_000, // Default
-                            }
-                        }
+                .map(|tx| match tx.action {
+                    Action::Custom(ref v) => match v.get("kind").and_then(|k| k.as_str()) {
+                        Some("deposit") => 150_000,
+                        Some("withdraw") => 180_000,
+                        Some("borrow") => 200_000,
+                        Some("repay") => 150_000,
+                        Some("swap") => 250_000,
                         _ => 200_000,
-                    }
+                    },
+                    _ => 200_000,
                 })
                 .sum();
 
@@ -522,8 +509,8 @@ pub fn run_backtest(req: BacktestRequest) -> Result<BacktestResponse> {
                     &aave_p.view_user(req.user),
                     &aave_p.view_market(),
                 );
-                print!("View User: {:?} \n", aave_p.view_user(req.user)); // shows non-zero 'deposits' if deposit landed
-                print!("View Market: {:?} \n", aave_p.view_market()); // check "reserves"->"<tokenId>"->"price_e18"
+                println!("View User: {:?} ", aave_p.view_user(req.user)); // shows non-zero 'deposits' if deposit landed
+                println!("View Market: {:?} ", aave_p.view_market()); // check "reserves"->"<tokenId>"->"price_e18"
 
                 anyhow::ensure!(
                     dep > 0,
@@ -532,7 +519,6 @@ pub fn run_backtest(req: BacktestRequest) -> Result<BacktestResponse> {
             }
         }
 
-        // Snapshot
         let mut dep: u128 = 0;
         let mut debt: u128 = 0;
         let mut hf_bps: u64 = 1_000_000;
@@ -543,22 +529,20 @@ pub fn run_backtest(req: BacktestRequest) -> Result<BacktestResponse> {
             let (d, b, _ltv_bps, hf) = compute_aave_values_from_views(&aave_user, &aave_mkt);
             dep = d;
             debt = b;
-            hf_bps = hf as u64;
+            hf_bps = hf;
         }
         let net = dep.saturating_sub(debt);
 
-        // Update risk accumulator
         let _ = risk_accumulator.update(*ts, net, hf_bps);
 
-        // Accumulate total gas costs
         total_gas_cost_usd += gas_cost_usd;
 
         snapshots.push(Snapshot {
             ts: *ts,
-            engine_step: engine.step_idx as u64,
+            engine_step: engine.step_idx,
             aave_dep_value_e18: dep,
             aave_debt_value_e18: debt,
-            hf_bps,
+            hf_bps: (hf_bps != ank_risk::NO_DEBT_HF_BPS).then_some(hf_bps),
             net_value_e18: net,
             gas_cost_usd,
         });
@@ -568,11 +552,11 @@ pub fn run_backtest(req: BacktestRequest) -> Result<BacktestResponse> {
         }
     }
 
-    let summary = create_summary_from_risk_accumulator(risk_accumulator, total_gas_cost_usd);
+    let summary =
+        create_summary_from_risk_accumulator(risk_accumulator, total_gas_cost_usd, &engine.metrics);
     Ok(BacktestResponse { snapshots, summary })
 }
 
-// ---------- Utils ----------
 fn parse_e18(s: &str) -> Result<u128> {
     s.replace('_', "")
         .parse::<u128>()
@@ -582,6 +566,7 @@ fn parse_e18(s: &str) -> Result<u128> {
 fn create_summary_from_risk_accumulator(
     risk_accumulator: RiskAccumulator,
     total_gas_cost_usd: f64,
+    metrics: &ank_engine::EngineMetrics,
 ) -> Summary {
     let risk_summary = risk_accumulator.finalize();
 
@@ -603,5 +588,8 @@ fn create_summary_from_risk_accumulator(
         losses: risk_summary.losses.0,
         win_rate: risk_summary.win_rate,
         total_gas_cost_usd,
+        txs_executed: metrics.txs_executed,
+        txs_rejected_gas: metrics.txs_rejected_gas,
+        txs_failed: metrics.txs_failed,
     }
 }

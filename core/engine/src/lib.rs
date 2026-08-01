@@ -49,8 +49,13 @@ mod fees_cfg {
     pub enum OnShortfall {
         /// Reject the tx **before** execution (only in precharge path).
         RejectTx,
-        /// Allow negative balance on the gas token.
-        AllowDebt,
+        /// Charge what the wallet can cover and continue.
+        ///
+        /// Balances are unsigned, so the charge stops at zero rather than
+        /// going negative. Whatever could not be paid is accumulated in
+        /// [`EngineMetrics::unpaid_gas_e18`] so the shortfall is visible
+        /// rather than silently absorbed.
+        ChargeWhatIsAvailable,
     }
 
     /// Full fee configuration.
@@ -89,11 +94,26 @@ pub struct EngineMetrics {
     pub txs_executed: u64,
     /// Txs rejected at **precharge** (fees shortfall).
     pub txs_rejected_gas: u64,
+    /// Txs that failed for any other reason (e.g. a protocol rejecting the action).
+    pub txs_failed: u64,
+    /// Gas the wallet could not cover, in 1e18 units.
+    ///
+    /// Only accumulates under [`OnShortfall::ChargeWhatIsAvailable`]; balances
+    /// are unsigned, so this is the debt that would otherwise vanish.
+    pub unpaid_gas_e18: u128,
 }
 impl EngineMetrics {
     /// Increment gas-rejected tx counter.
     pub fn inc_tx_rejected_gas(&mut self) {
         self.txs_rejected_gas = self.txs_rejected_gas.saturating_add(1);
+    }
+    /// Increment non-gas failure counter.
+    pub fn inc_tx_failed(&mut self) {
+        self.txs_failed = self.txs_failed.saturating_add(1);
+    }
+    /// Record gas that could not be paid from the wallet.
+    pub fn add_unpaid_gas(&mut self, amount_e18: u128) {
+        self.unpaid_gas_e18 = self.unpaid_gas_e18.saturating_add(amount_e18);
     }
 }
 
@@ -134,17 +154,6 @@ impl Engine {
         self.fees = f;
     }
 
-    /// Resolve gas price (gwei) for a given timestamp.
-    #[cfg(feature = "fees")]
-    #[inline]
-    fn gas_price_gwei_at(&self, ts: Timestamp) -> u64 {
-        match self.fees.as_ref().map(|c| &c.price) {
-            Some(GasPricePolicy::FixedGwei(g)) => *g,
-            Some(GasPricePolicy::Callback(cb)) => (cb)(ts),
-            None => 0,
-        }
-    }
-
     /// Mutable access to a user's balances (creates an empty wallet if missing).
     #[inline]
     pub fn balances_mut(&mut self, user: UserId) -> &mut Balances {
@@ -159,15 +168,6 @@ impl Engine {
     #[inline]
     pub fn balances_ref(&self, user: UserId) -> Option<&Balances> {
         self.portfolios.get(&user)
-    }
-
-    /// Compute fee in **1e18** units from `gas` at `ts`.
-    #[cfg(feature = "fees")]
-    fn fee_from_gas(&self, ts: Timestamp, gas: u64) -> u128 {
-        let price_gwei = self.gas_price_gwei_at(ts) as u128; // gwei
-        (gas as u128)
-            .saturating_mul(price_gwei)
-            .saturating_mul(1_000_000_000u128) // gwei → wei (1e9)
     }
 
     /// Execute a bundle in **best-effort** mode using the `exec` callback API.
@@ -189,6 +189,13 @@ impl Engine {
             let fees = &self.fees;
             let metrics = &mut self.metrics;
 
+            // Set only by the precharge path, so a protocol revert is not
+            // miscounted as a gas shortfall.
+            let mut gas_rejected = false;
+            // Gas the wallet could not cover; unsigned balances would otherwise
+            // absorb it without trace.
+            let mut unpaid: u128 = 0;
+
             let mut cb =
                 |stage: ExecStage, _tx: &Tx, out: Option<&ExecOutcome>| -> anyhow::Result<()> {
                     #[cfg(feature = "fees")]
@@ -196,7 +203,6 @@ impl Engine {
 
                     match stage {
                         ExecStage::PreTx => {
-                            // Optional precharge if gas_limit is provided.
                             #[cfg(feature = "fees")]
                             if let (Some(cfg), Some(limit)) = (cfg, tx.gas_limit) {
                                 let price_gwei = match &cfg.price {
@@ -211,6 +217,7 @@ impl Engine {
                                 let w = portfolios.entry(user).or_default();
                                 let have = w.get(cfg.gas_token);
                                 if matches!(cfg.on_shortfall, OnShortfall::RejectTx) && have < pre {
+                                    gas_rejected = true;
                                     return Err(anyhow::anyhow!(
                                         "gas precharge shortfall: need {}, have {}",
                                         pre,
@@ -218,6 +225,7 @@ impl Engine {
                                     ));
                                 }
                                 // Deduct precharge (debt allowed if policy says so).
+                                unpaid = unpaid.saturating_add(pre.saturating_sub(have));
                                 w.set(cfg.gas_token, have.saturating_sub(pre));
                                 precharged_e18 = Some(pre);
                             }
@@ -253,11 +261,15 @@ impl Engine {
                                                 w.set(cfg.gas_token, cur.saturating_add(refund));
                                             } else if fee_e18 > pre {
                                                 let extra = fee_e18 - pre;
+                                                unpaid = unpaid
+                                                    .saturating_add(extra.saturating_sub(cur));
                                                 w.set(cfg.gas_token, cur.saturating_sub(extra));
                                             }
                                         }
                                         None => {
                                             // Post-charge exact used fee.
+                                            unpaid =
+                                                unpaid.saturating_add(fee_e18.saturating_sub(cur));
                                             w.set(cfg.gas_token, cur.saturating_sub(fee_e18));
                                         }
                                     }
@@ -268,10 +280,18 @@ impl Engine {
                     }
                 };
 
-            match ank_exec::execute_tx_with_cb(protocols, ts, user, tx, &mut cb) {
+            let res = ank_exec::execute_tx_with_cb(protocols, ts, user, tx, &mut cb);
+            if unpaid > 0 {
+                metrics.add_unpaid_gas(unpaid);
+            }
+            match res {
                 Ok(out) => outs.push(out),
                 Err(_e) => {
-                    metrics.inc_tx_rejected_gas();
+                    if gas_rejected {
+                        metrics.inc_tx_rejected_gas();
+                    } else {
+                        metrics.inc_tx_failed();
+                    }
                     continue;
                 }
             }

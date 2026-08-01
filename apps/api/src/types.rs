@@ -8,7 +8,9 @@ use serde::{Deserialize, Serialize};
 use ank_accounting::{Timestamp, UserId};
 
 fn default_data_dir() -> String {
-    concat!(env!("CARGO_MANIFEST_DIR"), "/data").to_string()
+    crate::mock_price_api::resolve_data_dir()
+        .to_string_lossy()
+        .into_owned()
 }
 
 #[derive(Debug)]
@@ -114,6 +116,13 @@ pub enum StrategyConfig {
         stake_units_e18: String,
         wsteth_token: u32,
     },
+    /// A strategy supplied by the embedding application and looked up by name
+    /// in a `StrategyRegistry`. Unknown names are a hard error, never a no-op.
+    Custom {
+        name: String,
+        #[serde(default)]
+        params: serde_json::Value,
+    },
     /// Leverage band controller on Aave
     AaveLeverageBand {
         aave_id: Option<String>,
@@ -187,7 +196,8 @@ pub struct Snapshot {
     pub engine_step: u64,
     pub aave_dep_value_e18: u128,
     pub aave_debt_value_e18: u128,
-    pub hf_bps: u64,
+    /// Health factor in bps, or `null` when the position carries no debt.
+    pub hf_bps: Option<u64>,
     pub net_value_e18: u128,
     /// Gas cost for transactions in this step (in USD)
     pub gas_cost_usd: f64,
@@ -221,6 +231,15 @@ pub struct Summary {
     pub win_rate: f64,
     /// Total gas costs incurred during the backtest (in USD)
     pub total_gas_cost_usd: f64,
+
+    /// Transactions the engine executed successfully.
+    pub txs_executed: u64,
+    /// Transactions rejected at gas precharge (insufficient balance for fees).
+    pub txs_rejected_gas: u64,
+    /// Transactions that failed for any other reason — a protocol rejecting the
+    /// action, or a strategy targeting a protocol that is not registered.
+    /// Non-zero here means the run did less than the strategy asked for.
+    pub txs_failed: u64,
 }
 
 // ----------------------- Uniswap Backtesting Types -------------------------
@@ -273,6 +292,13 @@ pub enum UniswapStrategyConfig {
         rebalance_threshold_bps: u32,
         min_liquidity_usd: f64,
     },
+    /// A strategy supplied by the embedding application and looked up by name
+    /// in a `UniswapStrategyRegistry`. Unknown names are a hard error.
+    Custom {
+        name: String,
+        #[serde(default)]
+        params: serde_json::Value,
+    },
     /// Concentrated liquidity strategy (V3-style)
     ConcentratedLiquidity {
         pool_address: String,
@@ -317,7 +343,9 @@ pub enum MarketDataConfig {
         #[serde(default)]
         seed: Option<u64>,
     },
-    /// Subgraph data (maps to CSV-based historical data internally)
+    /// Live subgraph data. Accepted by the schema but not yet implemented;
+    /// `create_market_data_provider` rejects it rather than substituting
+    /// simulated data under a config that asked for real data.
     Subgraph {
         subgraph_url: String,
         pool_address: String,
@@ -501,15 +529,11 @@ fn default_gas_token() -> u32 {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum GasShortfallPolicy {
     /// Reject the transaction if user cannot pay fees
+    #[default]
     RejectTx,
     /// Allow negative balance on the gas token
     AllowDebt,
-}
-
-impl Default for GasShortfallPolicy {
-    fn default() -> Self {
-        GasShortfallPolicy::RejectTx
-    }
 }

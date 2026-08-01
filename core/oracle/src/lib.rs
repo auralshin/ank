@@ -83,7 +83,7 @@ impl SimpleOracle {
         self.series
             .get(key)
             .and_then(|bt| bt.range(..=ts).next_back())
-            .map(|(t, p)| (*t, p.0)) // unwrap U128S
+            .map(|(t, p)| (*t, p.0))
     }
 
     /// Latest `(ts, price_e18)` available for `key`.

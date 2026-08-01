@@ -12,4 +12,4 @@ ank-common = { path = "../common" }
 ts-rs = { workspace = true, optional = true }
 
 [features]
-ts-bindings = ["dep:ts-rs"]
+ts-bindings = ["dep:ts-rs", "ank-accounting/ts-bindings", "ank-common/ts-bindings"]

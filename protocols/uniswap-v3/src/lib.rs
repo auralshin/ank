@@ -1,6 +1,8 @@
 use ank_accounting::{Timestamp, TokenId, UserId};
 use ank_common::U128S;
-use ank_math::{liquidity_math, sqrt_price_math, tick_math, MAX_TICK, MIN_TICK, Q96};
+use ank_math::{
+    liquidity_math, mul_div_small, sqrt_price_math, tick_math, MAX_TICK, MIN_TICK, Q96,
+};
 use ank_protocol::{Action, Event, ExecOutcome, Protocol};
 use anyhow::{bail, Result};
 use indexmap::IndexMap;
@@ -226,7 +228,7 @@ impl Pool {
         }
 
         let fee_bps = self.cfg.fee_bps as u128;
-        let amount_in_after_fee = amount_in.saturating_mul(10_000 - fee_bps) / 10_000;
+        let amount_in_after_fee = mul_div_small(amount_in, 10_000 - fee_bps, 10_000);
         let zero_for_one = token_in == self.cfg.token0;
 
         // Exact V3 swap calculation using sqrt_price_math
@@ -256,6 +258,22 @@ impl Pool {
         }
 
         Ok(amount_out)
+    }
+
+    /// Set the pool's price, keeping the cached tick consistent with it.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a zero price, and any value whose tick cannot be derived.
+    pub fn set_sqrt_price(&mut self, sqrt_price_x96: u128) -> Result<()> {
+        if sqrt_price_x96 == 0 {
+            bail!("sqrt_price_x96 must be non-zero");
+        }
+        let tick = tick_math::get_tick_at_sqrt_ratio(sqrt_price_x96)
+            .map_err(|e| anyhow::anyhow!("invalid sqrt price {sqrt_price_x96}: {e}"))?;
+        self.sqrt_price_x96 = sqrt_price_x96;
+        self.current_tick = tick;
+        Ok(())
     }
 
     /// Get position by ID
@@ -334,6 +352,16 @@ pub enum UniMsg {
         #[serde(deserialize_with = "de_u128_any")]
         #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
         shares: u128,
+    },
+    /// Set the pool's price directly.
+    ///
+    /// A pool starts at price 1.0 and otherwise only moves through swaps, so a
+    /// market at any realistic price has to be initialised explicitly.
+    #[serde(rename = "initialize_pool")]
+    InitializePool {
+        #[serde(deserialize_with = "de_u128_any")]
+        #[cfg_attr(feature = "ts-bindings", ts(type = "string"))]
+        sqrt_price_x96: u128,
     },
     #[serde(rename = "swap_exact_in")]
     SwapExactIn {
@@ -545,6 +573,13 @@ impl Protocol for Uniswapv3 {
                         )));
                         Ok(out)
                     }
+                    UniMsg::InitializePool { sqrt_price_x96 } => {
+                        self.pool_mut()?.set_sqrt_price(sqrt_price_x96)?;
+                        out.events.push(Event::Info(format!(
+                            "initialize_pool sqrt_price_x96={sqrt_price_x96}"
+                        )));
+                        Ok(out)
+                    }
                     UniMsg::SwapExactIn {
                         token_in,
                         amount_in,
@@ -668,6 +703,9 @@ impl Protocol for Uniswapv3 {
                     let position_id = *position_id;
                     let _ = p.burn_position(position_id, liquidity_to_burn)?;
                 }
+            }
+            UniMsg::InitializePool { sqrt_price_x96 } => {
+                self.pool_mut()?.set_sqrt_price(sqrt_price_x96)?;
             }
             UniMsg::SwapExactIn {
                 token_in,

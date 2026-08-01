@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use ank_accounting::{Timestamp, TokenId, UserId};
 use ank_common::U64S;
-use ank_math::{ray_div, ray_mul_sat as ray_mul, ray_pow, wad_div, wad_mul, RAY};
+use ank_math::{mul_div_small, ray_div, ray_mul_sat as ray_mul, ray_pow, wad_div, wad_mul, RAY};
 use ank_protocol::{Action, Event, ExecOutcome, Protocol};
 
 #[cfg(feature = "ts-bindings")]
@@ -61,10 +61,10 @@ impl Reserve {
             self.variable_borrow_index_ray = 1000000000000000000000000000;
         }
         let one_plus_b = RAY.saturating_add(self.cfg.variable_rate_ray_per_tick);
-        let b_factor = ray_pow(one_plus_b, dt as u64);
+        let b_factor = ray_pow(one_plus_b, dt);
         self.variable_borrow_index_ray = ray_mul(self.variable_borrow_index_ray, b_factor);
         let one_plus_l = one_plus_b;
-        let l_factor = ray_pow(one_plus_l, dt as u64);
+        let l_factor = ray_pow(one_plus_l, dt);
         self.liquidity_index_ray = ray_mul(self.liquidity_index_ray, l_factor);
         self.last_update_ts = ts;
     }
@@ -162,7 +162,7 @@ impl AaveV3 {
                 if let Some(r) = self.reserves.get(t) {
                     let units = ray_mul(*s_scaled, r.liquidity_index_ray);
                     let val_e18 = wad_mul(units, r.cfg.price_e18); // FIX
-                    let adj = val_e18.saturating_mul(r.cfg.liq_threshold_bps as u128) / 10_000u128;
+                    let adj = mul_div_small(val_e18, r.cfg.liq_threshold_bps as u128, 10_000);
                     v = v.saturating_add(adj);
                 }
             }
@@ -176,7 +176,7 @@ impl AaveV3 {
         if debt == 0 {
             return u64::MAX;
         }
-        ((adj.saturating_mul(10_000)) / debt).min(u64::MAX as u128) as u64
+        mul_div_small(adj, 10_000, debt).min(u64::MAX as u128) as u64
     }
 
     fn pick_largest_debt(&self, user: UserId) -> Option<(TokenId, u128 /*units*/, u128 /*value*/)> {
@@ -285,8 +285,7 @@ impl AaveV3 {
         };
         let seize_units_from_repay = |units: u128| -> u128 {
             let rep_v = repay_val(units);
-            let seize_v =
-                rep_v.saturating_mul(10_000u128 + cfg_coll.liq_bonus_bps as u128) / 10_000u128;
+            let seize_v = mul_div_small(rep_v, 10_000u128 + cfg_coll.liq_bonus_bps as u128, 10_000);
             if cfg_coll.price_e18 == 0 {
                 0
             } else {
@@ -299,7 +298,7 @@ impl AaveV3 {
         let max_repay_val_by_coll = if denom == 0 {
             0
         } else {
-            coll_val.saturating_mul(10_000) / denom
+            mul_div_small(coll_val, 10_000, denom)
         };
         let max_repay_units_by_coll = if cfg_debt.price_e18 == 0 {
             0
@@ -382,8 +381,7 @@ impl AaveV3 {
             {
                 // desired repay = full closeCap; internal will cap by collateral too
                 let r = self.reserves.get(&d_t).unwrap();
-                let close_cap =
-                    d_units.saturating_mul(r.cfg.liq_close_factor_bps as u128) / 10_000u128;
+                let close_cap = mul_div_small(d_units, r.cfg.liq_close_factor_bps as u128, 10_000);
                 let _ = self.liquidate_internal(u, d_t, c_t, close_cap)?;
                 self.last_events
                     .push(format!("auto_liquidate u={} ts={}", u, ts));
@@ -598,7 +596,6 @@ impl Protocol for AaveV3 {
                             .reserves
                             .get(&t)
                             .ok_or_else(|| anyhow::anyhow!("unknown token"))?;
-                        print!("r={:?}\n", r);
                         let add_scaled = ray_div(amount, r.liquidity_index_ray);
 
                         {
@@ -634,8 +631,7 @@ impl Protocol for AaveV3 {
                                 if let Some(r) = self.reserves.get(t) {
                                     let units = ray_mul(*s_scaled, r.liquidity_index_ray);
                                     let val = wad_mul(units, r.cfg.price_e18); // FIX
-                                    let adj =
-                                        val.saturating_mul(r.cfg.ltv_bps as u128) / 10_000u128;
+                                    let adj = mul_div_small(val, r.cfg.ltv_bps as u128, 10_000);
                                     coll_adj = coll_adj.saturating_add(adj);
                                 }
                             }
@@ -766,7 +762,7 @@ impl Protocol for AaveV3 {
                         }
                         let req_val = wad_mul(amount, r.cfg.price_e18); // FIX
                         let req_val_adj =
-                            req_val.saturating_mul(r.cfg.liq_threshold_bps as u128) / 10_000u128;
+                            mul_div_small(req_val, r.cfg.liq_threshold_bps as u128, 10_000);
                         let allowed_adj = coll_adj.saturating_sub(debt_val);
                         if req_val_adj > allowed_adj {
                             bail!(
@@ -1051,7 +1047,7 @@ impl Protocol for AaveV3 {
         let ltv_bps = if dep_val == 0 {
             0
         } else {
-            (debt_val.saturating_mul(10_000) / dep_val) as u64
+            mul_div_small(debt_val, 10_000, dep_val) as u64
         };
 
         serde_json::json!({

@@ -6,7 +6,7 @@ use anyhow::Result;
 use serde_json::json;
 
 use super::Strategy;
-use crate::aave_utils::{aave_px_e18, pct_bps, div_up, mk_tx};
+use crate::aave_utils::{aave_px_e18, div_up, mk_tx, pct_bps};
 use crate::types::*;
 
 fn resolve_aave_id(aave_id: &Option<String>) -> String {
@@ -16,8 +16,6 @@ fn resolve_aave_id(aave_id: &Option<String>) -> String {
 fn resolve_lido_id(lido_id: &Option<String>) -> String {
     lido_id.clone().unwrap_or_else(|| "lido".to_string())
 }
-
-// Strategy implementations
 
 pub struct AaveSupplyOnlyStrategy {
     config: StrategyConfig,
@@ -217,13 +215,13 @@ impl Strategy for AaveLeverageBandStrategy {
                     let lo = target_ltv_bps.saturating_sub(*band_bps);
                     let hi = target_ltv_bps.saturating_add(*band_bps);
 
-                    let coll_px = aave_px_e18(&engine, &aave, *collateral_token).unwrap_or(0);
-                    let debt_px = aave_px_e18(&engine, &aave, *debt_token).unwrap_or(0);
+                    let coll_px = aave_px_e18(engine, &aave, *collateral_token).unwrap_or(0);
+                    let debt_px = aave_px_e18(engine, &aave, *debt_token).unwrap_or(0);
 
                     if can_rebalance && coll_px > 0 && debt_px > 0 {
                         let target_debt_val = pct_bps(dep_val, *target_ltv_bps);
 
-                        if (ltv_bps_now as u64) < lo {
+                        if ltv_bps_now < lo {
                             // Need to lever up: borrow debt token, then swap to collateral and deposit
                             let need_val = target_debt_val.saturating_sub(debt_val);
                             if need_val > 0 {
@@ -246,7 +244,7 @@ impl Strategy for AaveLeverageBandStrategy {
                                     *last_rebalance_ts = Some(ts);
                                 }
                             }
-                        } else if (ltv_bps_now as u64) > hi {
+                        } else if ltv_bps_now > hi {
                             // Need to de-lever: repay using wallet and/or withdraw+swap+repay
                             let excess_val = debt_val.saturating_sub(target_debt_val);
                             if excess_val > 0 {

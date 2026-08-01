@@ -35,19 +35,16 @@ impl MockEventProvider {
     /// Load events from CSV file
     pub fn load_events(&mut self, filename: &str) -> Result<()> {
         let csv_path = self.data_dir.join("uniswap_events").join(filename);
-        
+
         if !csv_path.exists() {
-            return Err(anyhow!(
-                "Events file not found: {}",
-                csv_path.display()
-            ));
+            return Err(anyhow!("Events file not found: {}", csv_path.display()));
         }
 
         let csv_content = fs::read_to_string(&csv_path)?;
         let mut rdr = csv::Reader::from_reader(csv_content.as_bytes());
-        
+
         self.events.clear();
-        
+
         for result in rdr.deserialize() {
             let record: EventRecord = result?;
             self.events.push(UniswapEvent {
@@ -61,10 +58,13 @@ impl MockEventProvider {
             });
         }
 
-        // Sort events by timestamp
         self.events.sort_by_key(|e| e.unix_timestamp);
-        
-        println!("Loaded {} Uniswap events from {}", self.events.len(), filename);
+
+        println!(
+            "Loaded {} Uniswap events from {}",
+            self.events.len(),
+            filename
+        );
         Ok(())
     }
 
@@ -74,7 +74,8 @@ impl MockEventProvider {
         range: &TsRange,
         base_price: f64,
     ) -> Result<Vec<MarketData>> {
-        let events_in_range: Vec<&UniswapEvent> = self.events
+        let events_in_range: Vec<&UniswapEvent> = self
+            .events
             .iter()
             .filter(|e| e.unix_timestamp >= range.start_ts && e.unix_timestamp <= range.end_ts)
             .collect();
@@ -88,12 +89,11 @@ impl MockEventProvider {
         let mut total_volume = 0.0;
         let mut liquidity_estimate = 1_000_000.0;
 
-        // Group events by timestamp
         let mut events_by_timestamp: HashMap<u64, Vec<&UniswapEvent>> = HashMap::new();
         for event in events_in_range {
             events_by_timestamp
                 .entry(event.unix_timestamp)
-                .or_insert_with(Vec::new)
+                .or_default()
                 .push(event);
         }
 
@@ -102,11 +102,10 @@ impl MockEventProvider {
 
         for timestamp in timestamps {
             let events = &events_by_timestamp[&timestamp];
-            
-            // Process events to update market state
+
             let mut volume_this_tick = 0.0;
             let mut price_impact: f64 = 0.0;
-            
+
             for event in events {
                 match event.event_name.as_str() {
                     "Swap" => {
@@ -114,7 +113,7 @@ impl MockEventProvider {
                             // Estimate volume from swap amounts
                             let swap_volume = (amount0.abs() + amount1.abs()) / 2.0;
                             volume_this_tick += swap_volume;
-                            
+
                             // Simple price impact estimation
                             if amount0 != 0.0 && amount1 != 0.0 {
                                 let price_change = amount1 / amount0;
@@ -125,12 +124,12 @@ impl MockEventProvider {
                     }
                     "Mint" | "Burn" => {
                         if let Some(amount) = event.amount {
-                            // Liquidity provision/removal affects available liquidity
                             if event.event_name == "Mint" {
                                 liquidity_estimate += amount * 1000.0; // Scale factor
                             } else {
                                 liquidity_estimate -= amount * 1000.0;
-                                liquidity_estimate = liquidity_estimate.max(100_000.0); // Minimum liquidity
+                                liquidity_estimate = liquidity_estimate.max(100_000.0);
+                                // Minimum liquidity
                             }
                         }
                     }
@@ -140,7 +139,6 @@ impl MockEventProvider {
 
             total_volume += volume_this_tick;
 
-            // Calculate volatility based on recent price movements
             let volatility = if market_data.len() > 10 {
                 let recent_prices: Vec<f64> = market_data
                     .iter()
@@ -168,14 +166,14 @@ impl MockEventProvider {
                 liquidity_usd: liquidity_estimate,
                 volatility,
                 price_impact_bps: (price_impact.min(500.0)) as u32, // Cap at 5%
-                
+
                 // User-specific data (defaults)
                 user_lp_balance: 0,
                 position_entry_price: current_price,
                 position_id: 1,
                 total_value_usd: 0.0,
                 il_percentage: 0.0,
-                
+
                 // Hook-specific data
                 fee_tier_dynamic: 0.003,
                 amplification_current: 1.0,
@@ -208,22 +206,19 @@ fn calculate_volatility(prices: &[f64]) -> f64 {
     if prices.len() < 2 {
         return 0.02;
     }
-    
+
     let returns: Vec<f64> = prices
         .windows(2)
         .map(|window| (window[1] / window[0]).ln())
         .collect();
-    
+
     if returns.is_empty() {
         return 0.02;
     }
-    
+
     let mean = returns.iter().sum::<f64>() / returns.len() as f64;
-    let variance = returns
-        .iter()
-        .map(|r| (r - mean).powi(2))
-        .sum::<f64>() / returns.len() as f64;
-    
+    let variance = returns.iter().map(|r| (r - mean).powi(2)).sum::<f64>() / returns.len() as f64;
+
     variance.sqrt() * (365.25 * 24.0 * 3600.0_f64).sqrt() // Annualized
 }
 
@@ -238,17 +233,22 @@ mod tests {
         let events_dir = temp_dir.path().join("uniswap_events");
         std::fs::create_dir_all(&events_dir).unwrap();
 
-        // Create test CSV
+        // A Swap carries amount0/amount1 but no tick range;
+        // a Mint carries both. All rows must have the full 7 columns.
         let csv_content = "eventName,unixTimestamp,amount,tickLower,tickUpper,amount0,amount1\n\
-                          Swap,1748736167,,-6618440,2738408809045806624\n\
+                          Swap,1748736167,,,,-6618440,2738408809045806624\n\
                           Mint,1748736200,1000,100,200,500,1000\n";
         std::fs::write(events_dir.join("test.csv"), csv_content).unwrap();
 
         let mut provider = MockEventProvider::new(temp_dir.path());
         provider.load_events("test.csv").unwrap();
-        
+
         assert_eq!(provider.events.len(), 2);
         assert_eq!(provider.events[0].event_name, "Swap");
+        assert_eq!(provider.events[0].amount0, Some(-6618440.0));
+        assert_eq!(provider.events[0].tick_lower, None);
         assert_eq!(provider.events[1].event_name, "Mint");
+        assert_eq!(provider.events[1].tick_lower, Some(100));
+        assert_eq!(provider.events[1].tick_upper, Some(200));
     }
 }

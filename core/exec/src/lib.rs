@@ -119,7 +119,6 @@ pub fn execute_tx_with_cb<F>(
 where
     F: FnMut(ExecStage, &Tx, Option<&ExecOutcome>) -> anyhow::Result<()>,
 {
-    // Pre-flight / pre-charge
     cb(ExecStage::PreTx, tx, None)?;
 
     // Execute (limit mutable borrow of `protocols` to this block)
@@ -130,7 +129,6 @@ where
         p.execute(ts, user, tx.action.clone())?
     };
 
-    // Commit / post-charge
     cb(ExecStage::PostTx, tx, Some(&outcome))?;
 
     Ok(outcome)
