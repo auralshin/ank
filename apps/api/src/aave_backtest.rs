@@ -539,7 +539,7 @@ pub fn run_backtest_with(
 
         snapshots.push(Snapshot {
             ts: *ts,
-            engine_step: engine.step_idx as u64,
+            engine_step: engine.step_idx,
             aave_dep_value_e18: dep,
             aave_debt_value_e18: debt,
             hf_bps: (hf_bps != ank_risk::NO_DEBT_HF_BPS).then_some(hf_bps),

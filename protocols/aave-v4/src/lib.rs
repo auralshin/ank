@@ -347,11 +347,7 @@ impl AaveV4 {
                 weighted.saturating_add(debt_value.saturating_mul(pos.risk_premium_bps as u128));
             total = total.saturating_add(debt_value);
         }
-        if total == 0 {
-            0
-        } else {
-            (weighted / total) as u32
-        }
+        weighted.checked_div(total).unwrap_or(0) as u32
     }
 
     // -------------------------------------------------------------- valuation

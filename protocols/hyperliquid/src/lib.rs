@@ -752,10 +752,13 @@ impl Protocol for Hyperliquid {
         let notional = self.notional_e18(abs);
         let req = self.margin_requirement_e18(u.pos_base_e18);
         // Keep legacy UI ratio: margin/req in bps (when req>0)
+        // No requirement means no position to be short against, so the ratio is
+        // unbounded. Otherwise go through mul_div: forming margin * 10_000
+        // first saturates for a large balance.
         let mr_bps: u64 = if req == 0 {
             u64::MAX
         } else {
-            ((u.margin_e18.saturating_mul(10_000u128)) / req) as u64
+            mul_div_small(u.margin_e18, 10_000, req).min(u64::MAX as u128) as u64
         };
 
         serde_json::json!({

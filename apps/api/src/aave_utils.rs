@@ -19,11 +19,9 @@ pub fn aave_px_e18(engine: &Engine, aave_key: &str, token: u32) -> Option<u128> 
 /// Division with ceiling (round up)
 #[inline]
 pub fn div_up(a: u128, b: u128) -> u128 {
-    if b == 0 {
-        0
-    } else {
-        a.saturating_add(b - 1) / b
-    }
+    a.saturating_add(b.saturating_sub(1))
+        .checked_div(b)
+        .unwrap_or(0)
 }
 
 /// Calculate percentage in basis points
@@ -115,5 +113,21 @@ mod tests {
         assert_eq!(pct_bps(30_000 * WAD, 9_970), 29_910 * WAD);
         assert_eq!(pct_bps(u128::MAX / 2, 10_000), u128::MAX / 2);
         assert_eq!(pct_bps(1_000 * WAD, 0), 0);
+    }
+}
+
+#[cfg(test)]
+mod div_up_tests {
+    use super::*;
+
+    #[test]
+    fn ceiling_division_rounds_up_and_survives_a_zero_divisor() {
+        assert_eq!(div_up(10, 3), 4);
+        assert_eq!(div_up(9, 3), 3, "an exact multiple must not round up");
+        assert_eq!(div_up(0, 3), 0);
+        assert_eq!(div_up(1, 1), 1);
+        // A zero divisor is undefined; returning 0 beats panicking.
+        assert_eq!(div_up(10, 0), 0);
+        assert_eq!(div_up(u128::MAX, 1), u128::MAX);
     }
 }
