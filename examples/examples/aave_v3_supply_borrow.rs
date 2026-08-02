@@ -7,7 +7,7 @@
 //! ```
 
 use ank_accounting::TokenId;
-use ank_examples::{heading, hf, rate_ray_per_tick, usd, WAD};
+use ank_examples::{heading, hf, rate_ray_per_tick, usd, Knob, Params, WAD};
 use ank_protocol::{Action, Protocol};
 use ank_protocol_aave_v3 as aave;
 use anyhow::Result;
@@ -19,15 +19,80 @@ const ALICE: u64 = 1;
 /// Hourly ticks.
 const TICKS_PER_YEAR: f64 = 365.0 * 24.0;
 
+/// Everything a reader might want to vary.
+fn knobs() -> Vec<Knob> {
+    vec![
+        Knob {
+            name: "supply-eth",
+            default: "10",
+            help: "ETH supplied as collateral",
+        },
+        Knob {
+            name: "borrow-eth",
+            default: "4",
+            help: "ETH borrowed against it",
+        },
+        Knob {
+            name: "price",
+            default: "3000",
+            help: "ETH price in USD",
+        },
+        Knob {
+            name: "ltv-bps",
+            default: "8000",
+            help: "loan-to-value, bps",
+        },
+        Knob {
+            name: "liq-threshold-bps",
+            default: "8250",
+            help: "liquidation threshold, bps",
+        },
+        Knob {
+            name: "borrow-apr",
+            default: "5",
+            help: "variable borrow APR, percent",
+        },
+        Knob {
+            name: "days",
+            default: "30",
+            help: "days of accrual simulated",
+        },
+        Knob {
+            name: "sample-days",
+            default: "5",
+            help: "days between printed rows",
+        },
+        Knob {
+            name: "extra-borrow-eth",
+            default: "5",
+            help: "second borrow, to test the LTV gate",
+        },
+        Knob {
+            name: "crash-price",
+            default: "1800",
+            help: "ETH price after the crash",
+        },
+    ]
+}
+
 fn main() -> Result<()> {
-    // A single ETH reserve at $3,000, 80% LTV, 5% borrow APR.
+    let params = Params::parse("aave_v3_supply_borrow", knobs());
+    params.report();
+
+    let supply = params.u128("supply-eth");
+    let borrow = params.u128("borrow-eth");
+    let price = params.u128("price");
+    let ltv_bps = params.u32("ltv-bps") as u16;
+    let apr = params.f64("borrow-apr");
+    let crash = params.u128("crash-price");
+
     let mut pool = aave::AaveV3::with_token(
         TokenId(ETH),
         aave::ReserveConfig {
-            ltv_bps: 8_000,
-            liq_threshold_bps: 8_250,
-            price_e18: 3_000 * WAD,
-            variable_rate_ray_per_tick: rate_ray_per_tick(5.0, TICKS_PER_YEAR),
+            ltv_bps,
+            liq_threshold_bps: params.u32("liq-threshold-bps") as u16,
+            price_e18: price * WAD,
+            variable_rate_ray_per_tick: rate_ray_per_tick(apr, TICKS_PER_YEAR),
             liq_fraction_bps: 5_000,
             liq_close_factor_bps: 5_000,
             liq_bonus_bps: 500,
@@ -36,28 +101,32 @@ fn main() -> Result<()> {
         0,
     );
 
-    heading("Aave V3 — supply 10 ETH, borrow 4 ETH");
+    heading(&format!(
+        "Aave V3 — supply {supply} ETH, borrow {borrow} ETH at {apr:.1}% APR"
+    ));
 
     pool.execute(
         0,
         ALICE,
-        Action::Custom(json!({"kind":"deposit","token":ETH,"amount":(10u128 * WAD).to_string()})),
+        Action::Custom(json!({"kind":"deposit","token":ETH,"amount":(supply * WAD).to_string()})),
     )?;
     pool.execute(
         0,
         ALICE,
-        Action::Custom(json!({"kind":"borrow","token":ETH,"amount":(4u128 * WAD).to_string()})),
+        Action::Custom(json!({"kind":"borrow","token":ETH,"amount":(borrow * WAD).to_string()})),
     )?;
 
     println!(
         "{:>6}  {:>16}  {:>16}  {:>8}",
         "tick", "collateral", "debt", "HF"
     );
-    for tick in 0..=(24 * 30) {
+    let horizon = 24 * params.u64("days");
+    let sample = (24 * params.u64("sample-days")).max(1);
+    for tick in 0..=horizon {
         if tick > 0 {
             pool.on_tick(tick)?;
         }
-        if tick % (24 * 5) == 0 {
+        if tick % sample == 0 {
             let v = pool.view_user(ALICE);
             println!(
                 "{tick:>6}  {:>16}  {:>16}  {:>8}",
@@ -68,27 +137,33 @@ fn main() -> Result<()> {
         }
     }
 
-    // Borrowing is capped by LTV: 10 ETH at 80% is 8 ETH of power, and 4 is
-    // already drawn, so this must fail.
+    // Borrowing is capped by LTV.
+    let extra = params.u128("extra-borrow-eth");
+    let power = supply * u128::from(ltv_bps) / 10_000;
     heading("The LTV gate");
+    println!(
+        "{supply} ETH at {:.0}% is {power} ETH of borrowing power, {borrow} already drawn.",
+        f64::from(ltv_bps) / 100.0
+    );
     match pool.execute(
         0,
         ALICE,
-        Action::Custom(json!({"kind":"borrow","token":ETH,"amount":(5u128 * WAD).to_string()})),
+        Action::Custom(json!({"kind":"borrow","token":ETH,"amount":(extra * WAD).to_string()})),
     ) {
-        Ok(_) => println!("unexpectedly allowed"),
-        Err(e) => println!("borrowing 5 more ETH refused: {e}"),
+        Ok(_) => println!("borrowing {extra} more ETH allowed — still inside the gate"),
+        Err(e) => println!("borrowing {extra} more ETH refused: {e}"),
     }
 
-    // A price crash pushes the position toward liquidation.
-    heading("A 40% price crash");
+    // A price move pushes the position toward liquidation.
+    let move_pct = (crash as f64 - price as f64) / price as f64 * 100.0;
+    heading(&format!("ETH ${price} -> ${crash} ({move_pct:+.0}% move)"));
     let v = pool.view_user(ALICE);
     println!("before: HF {}", hf(read(&v, "hf_bps") as u64));
     pool.execute(
         0,
         ALICE,
         Action::Custom(
-            json!({"kind":"set_price","token":ETH,"price_e18":(1_800u128 * WAD).to_string()}),
+            json!({"kind":"set_price","token":ETH,"price_e18":(crash * WAD).to_string()}),
         ),
     )?;
     let v = pool.view_user(ALICE);

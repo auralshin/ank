@@ -96,6 +96,34 @@ shows that a liquidation stops improving a position's health once
 `collateral/debt` falls below `1 + liquidation_bonus` — so the usable window
 between "liquidatable" and "unrecoverable" is set by the **bonus**, not the LTV.
 
+### Running them against your own parameters
+
+None of the numbers above are baked in. Every example takes its inputs as
+flags, so the defaults are a starting point rather than the point:
+
+```bash
+# what can this example vary?
+cargo run -p ank-examples --example aave_v4_liquidation_frontier -- --help
+
+# a tighter bonus and a heavier position
+cargo run -p ank-examples --example aave_v4_liquidation_frontier -- \
+    --max-bonus-bps=10200 --debt-usdc=22000
+
+# a flag may also take a list, which sweeps it
+cargo run --release -p ank-examples --example aave_v4_stress_monte_carlo -- \
+    --check-days=1,2,7,14 --paths=2000
+```
+
+Any flag can be set through the environment instead (`--debt-usdc` becomes
+`ANK_DEBT_USDC`). Each run prints the parameters it actually used and marks the
+ones you changed, so a table can be reproduced from its own output. An unknown
+flag or a value the protocol would reject is an error naming the knob at fault,
+not a silently ignored argument.
+
+Every headline figure is derived from the run rather than written into the
+prose, so changing a parameter changes the conclusion too — including when the
+conclusion becomes "this run does not show that".
+
 ## Build and test
 
 ```bash

@@ -7,8 +7,20 @@
 //! cargo run -p ank-examples --example aave_v3_supply_borrow
 //! ```
 //!
+//! Each example takes parameters, so a scenario can be varied without editing
+//! the source. Pass `-- --help` to list what a given example understands:
+//!
+//! ```bash
+//! cargo run -p ank-examples --example aave_v4_liquidation_frontier -- --help
+//! cargo run -p ank-examples --example aave_v4_liquidation_frontier -- --debt-usdc=40000
+//! ```
+//!
 //! Shared helpers live here so the examples themselves stay about the strategy
 //! rather than about formatting.
+
+pub mod params;
+
+pub use params::{Knob, Params};
 
 /// 1e18 fixed-point scale.
 pub const WAD: u128 = 1_000_000_000_000_000_000;

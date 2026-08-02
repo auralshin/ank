@@ -30,7 +30,7 @@
 //! ```
 
 use ank_accounting::TokenId;
-use ank_examples::{heading, usd, WAD};
+use ank_examples::{heading, usd, Knob, Params, WAD};
 use ank_protocol::Protocol;
 use ank_protocol_aave_v4 as v4;
 use ank_protocol_uniswap_v3 as uni;
@@ -44,11 +44,113 @@ const LP: u64 = 99;
 const BORROWER: u64 = 1;
 const LIQUIDATOR: u64 = 9;
 
-const LIQ_THRESHOLD_BPS: u128 = 8_500;
+/// Everything a reader might want to vary.
+fn knobs() -> Vec<Knob> {
+    vec![
+        Knob {
+            name: "price",
+            default: "2700",
+            help: "ETH price the sweep runs at",
+        },
+        Knob {
+            name: "start-price",
+            default: "3000",
+            help: "ETH price the position opens at",
+        },
+        Knob {
+            name: "eth-per-unit",
+            default: "10",
+            help: "ETH collateral per position unit",
+        },
+        Knob {
+            name: "debt-per-unit",
+            default: "24000",
+            help: "USDC debt per position unit",
+        },
+        Knob {
+            name: "ltv-bps",
+            default: "8000",
+            help: "loan-to-value, bps",
+        },
+        Knob {
+            name: "liq-threshold-bps",
+            default: "8500",
+            help: "liquidation threshold, bps",
+        },
+        Knob {
+            name: "position-units",
+            default: "1,5,10,25,50,100,200,400,800,1600,3000",
+            help: "position sizes swept",
+        },
+        Knob {
+            name: "calm-gas",
+            default: "30",
+            help: "calm regime gas, USD",
+        },
+        Knob {
+            name: "calm-depth",
+            default: "8000",
+            help: "calm regime pool WETH",
+        },
+        Knob {
+            name: "calm-min-profit",
+            default: "50",
+            help: "calm regime minimum profit, USD",
+        },
+        Knob {
+            name: "stressed-gas",
+            default: "400",
+            help: "stressed regime gas, USD",
+        },
+        Knob {
+            name: "stressed-depth",
+            default: "500",
+            help: "stressed regime pool WETH",
+        },
+        Knob {
+            name: "stressed-min-profit",
+            default: "250",
+            help: "stressed regime minimum profit, USD",
+        },
+    ]
+}
 
-/// Collateral/debt shape of the position, scaled by `size` below.
-const ETH_PER_UNIT: u128 = 10;
-const DEBT_PER_UNIT: u128 = 24_000;
+/// Position shape and market settings for a run.
+#[derive(Clone, Copy)]
+struct Setup {
+    price: u128,
+    start_price: u128,
+    eth_per_unit: u128,
+    debt_per_unit: u128,
+    ltv_bps: u16,
+    liq_threshold_bps: u16,
+}
+
+impl Setup {
+    fn from(p: &Params) -> Self {
+        Self {
+            price: p.u128("price"),
+            start_price: p.u128("start-price"),
+            eth_per_unit: p.u128("eth-per-unit"),
+            debt_per_unit: p.u128("debt-per-unit"),
+            ltv_bps: p.u32("ltv-bps") as u16,
+            liq_threshold_bps: p.u32("liq-threshold-bps") as u16,
+        }
+    }
+
+    /// Reject a shape the protocol would refuse, naming the knob at fault.
+    fn check(&self) -> Result<()> {
+        let max = self.eth_per_unit * self.start_price * u128::from(self.ltv_bps) / 10_000;
+        if self.debt_per_unit > max {
+            anyhow::bail!(
+                "--debt-per-unit={} exceeds borrowing power at open: {} ETH x ${} x {:.0}% LTV = ${}.",
+                self.debt_per_unit, self.eth_per_unit, self.start_price,
+                f64::from(self.ltv_bps) / 100.0, max
+            );
+        }
+        Ok(())
+    }
+}
 
 /// Execution assumptions for the liquidator. These are the numbers to argue
 /// about — they move the answer more than the protocol parameters do.
@@ -72,20 +174,12 @@ impl Execution {
             min_profit_usd: 0.0,
         }
     }
-    /// A calm market with deep liquidity for the collateral.
-    fn calm() -> Self {
+
+    fn from_params(p: &Params, prefix: &str) -> Self {
         Self {
-            gas_usd: 30.0,
-            pool_weth: 8_000,
-            min_profit_usd: 50.0,
-        }
-    }
-    /// A stressed market: gas spikes, depth evaporates, searchers get picky.
-    fn stressed() -> Self {
-        Self {
-            gas_usd: 400.0,
-            pool_weth: 500,
-            min_profit_usd: 250.0,
+            gas_usd: p.f64(&format!("{prefix}-gas")),
+            pool_weth: p.u128(&format!("{prefix}-depth")).max(1),
+            min_profit_usd: p.f64(&format!("{prefix}-min-profit")),
         }
     }
 
@@ -94,7 +188,7 @@ impl Execution {
     /// A new pool per call keeps each grid cell independent; the liquidator is
     /// assumed to face untouched depth rather than a book their peers already
     /// moved.
-    fn proceeds_usd(&self, seize_eth: u128) -> f64 {
+    fn proceeds_usd(&self, price: u128, seize_eth: u128) -> f64 {
         let mut pool = uni::Uniswapv3::new(uni::PoolConfig {
             token0: ETH,
             token1: USDC,
@@ -103,7 +197,7 @@ impl Execution {
         });
         // A pool starts at price 1.0, so it must be moved to the oracle price
         // before any of its quotes mean anything.
-        let spx96 = encode_sqrt_price_x96(PRICE as f64);
+        let spx96 = encode_sqrt_price_x96(price as f64);
         if pool
             .apply_historical(
                 0,
@@ -116,7 +210,7 @@ impl Execution {
         }
 
         let weth = self.pool_weth * WAD;
-        let usdc = self.pool_weth * PRICE * WAD;
+        let usdc = self.pool_weth * price * WAD;
         if pool
             .apply_historical(
                 0,
@@ -152,18 +246,18 @@ impl Execution {
 
     /// Net profit: what the collateral actually sold for, less the debt repaid
     /// and the cost of submitting.
-    fn net_profit_usd(&self, repay_usd: f64, seize_eth: u128) -> f64 {
-        self.proceeds_usd(seize_eth) - repay_usd - self.gas_usd
+    fn net_profit_usd(&self, price: u128, repay_usd: f64, seize_eth: u128) -> f64 {
+        self.proceeds_usd(price, seize_eth) - repay_usd - self.gas_usd
     }
 
-    fn will_act(&self, repay_usd: f64, seize_eth: u128) -> bool {
-        self.net_profit_usd(repay_usd, seize_eth) > self.min_profit_usd
+    fn will_act(&self, price: u128, repay_usd: f64, seize_eth: u128) -> bool {
+        self.net_profit_usd(price, repay_usd, seize_eth) > self.min_profit_usd
     }
 }
 
-fn scenario(eth_price: u128, size: u128) -> Result<v4::AaveV4> {
+fn scenario(s: &Setup, eth_price: u128, size: u128) -> Result<v4::AaveV4> {
     let mut p = v4::AaveV4::new();
-    for (tok, price) in [(ETH, 3_000 * WAD), (USDC, WAD)] {
+    for (tok, price) in [(ETH, s.start_price * WAD), (USDC, WAD)] {
         p.add_hub_asset(
             tok,
             v4::HubAssetConfig {
@@ -179,15 +273,20 @@ fn scenario(eth_price: u128, size: u128) -> Result<v4::AaveV4> {
             "main",
             tok,
             v4::SpokeReserveConfig {
-                ltv_bps: 8_000,
-                liq_threshold_bps: LIQ_THRESHOLD_BPS as u16,
+                ltv_bps: s.ltv_bps,
+                liq_threshold_bps: s.liq_threshold_bps,
                 credit_line_e18: u128::MAX / 4,
             },
         )?;
     }
-    p.supply("main", LP, USDC, 5_000_000_000 * WAD)?;
-    p.supply("main", BORROWER, ETH, ETH_PER_UNIT * size * WAD)?;
-    p.borrow("main", BORROWER, USDC, DEBT_PER_UNIT * size * WAD)?;
+    p.supply(
+        "main",
+        LP,
+        USDC,
+        s.debt_per_unit.saturating_mul(size) * 1_000 * WAD,
+    )?;
+    p.supply("main", BORROWER, ETH, s.eth_per_unit * size * WAD)?;
+    p.borrow("main", BORROWER, USDC, s.debt_per_unit * size * WAD)?;
     p.set_price(ETH, eth_price * WAD)?;
     Ok(p)
 }
@@ -203,37 +302,41 @@ fn to_usd(x: u128) -> f64 {
 }
 
 /// One grid cell: liquidate a position of `size` under one execution regime.
-fn evaluate(point: &Point) -> Result<Metrics> {
+fn evaluate(s: &Setup, calm: Execution, stressed: Execution, point: &Point) -> Result<Metrics> {
     let size = point.u128("position_units")?;
     let exec = match point.text("regime")? {
         "ideal" => Execution::ideal(),
-        "calm" => Execution::calm(),
-        "stressed" => Execution::stressed(),
+        "calm" => calm,
+        "stressed" => stressed,
         other => anyhow::bail!("unknown regime {other:?}"),
     };
 
-    let mut p = scenario(PRICE, size)?;
+    let price = s.price;
+    let mut p = scenario(s, price, size)?;
     if p.health_factor_bps("main", BORROWER) >= 10_000 {
-        anyhow::bail!("position is healthy at ${PRICE}");
+        anyhow::bail!("position is healthy at ${price}");
     }
     let (_d, repaid, seized) = p.liquidate("main", LIQUIDATOR, BORROWER, USDC, ETH, u128::MAX)?;
 
     let repay_usd = to_usd(repaid);
-    let seize_usd = to_usd(seized) * PRICE as f64;
-    let proceeds = exec.proceeds_usd(seized);
+    let seize_usd = to_usd(seized) * price as f64;
+    let proceeds = exec.proceeds_usd(price, seized);
     // What the oracle said the collateral was worth, minus what it fetched.
     let slip = (seize_usd - proceeds).max(0.0);
     let gross = seize_usd - repay_usd;
-    let net = exec.net_profit_usd(repay_usd, seized);
+    let net = exec.net_profit_usd(price, repay_usd, seized);
 
     Ok(Metrics::new()
-        .with("debt_usd", (DEBT_PER_UNIT * size) as f64)
+        .with("debt_usd", (s.debt_per_unit * size) as f64)
         .with("repay_usd", repay_usd)
         .with("seize_usd", seize_usd)
         .with("gross_usd", gross)
         .with("slippage_usd", slip)
         .with("net_usd", net)
-        .with("will_act", u32::from(exec.will_act(repay_usd, seized))))
+        .with(
+            "will_act",
+            u32::from(exec.will_act(price, repay_usd, seized)),
+        ))
 }
 
 fn cell(row: &ank_sweep::Row, col: &str) -> f64 {
@@ -257,22 +360,32 @@ fn band(table: &Table, regime: &str) -> Option<(f64, f64)> {
     Some((*acted.first()?, *acted.last()?))
 }
 
-/// A crash deep enough to be liquidatable but still structurally recoverable.
-const PRICE: u128 = 2_700;
-
 fn main() -> Result<()> {
+    let params = Params::parse("aave_v4_liquidation_economics", knobs());
+    let s = Setup::from(&params);
+    params.report();
+    s.check()?;
+
+    let calm = Execution::from_params(&params, "calm");
+    let stressed = Execution::from_params(&params, "stressed");
+    let units: Vec<u128> = params
+        .list("position-units")
+        .iter()
+        .map(|v| v.max(1.0) as u128)
+        .collect();
+
     // The grid is declared, not nested by hand; the runner walks the product.
     let sweep = Sweep::new()
         .axis(Axis::list("regime", ["ideal", "calm", "stressed"]))
-        .axis(Axis::list(
-            "position_units",
-            [1u128, 5, 10, 25, 50, 100, 200, 400, 800, 1_600, 3_000],
-        ));
+        .axis(Axis::list("position_units", units));
 
-    let table = sweep.run(evaluate);
+    let table = sweep.run(|point| evaluate(&s, calm, stressed, point));
     println!("swept {} cells", sweep.cell_count());
 
-    heading("One liquidation at ETH $2,700, stressed execution");
+    heading(&format!(
+        "One liquidation at ETH ${}, stressed execution",
+        s.price
+    ));
     println!("Gross bonus scales with size. Slippage grows faster than that.\n");
     println!(
         "{:>12}  {:>12}  {:>10}  {:>12}  {:>12}",
@@ -321,7 +434,11 @@ fn main() -> Result<()> {
 
     heading("Reading it");
     println!("Both ends bind. Gas prices out the small positions: the bonus on a");
-    println!("$24k debt does not cover a $400 submission. Slippage prices out the");
+    println!(
+        "{} debt does not cover a {} submission. Slippage prices out the",
+        usd(s.debt_per_unit * WAD),
+        usd((stressed.gas_usd * WAD as f64) as u128)
+    );
     println!("large ones, and it grows faster than the bonus does - doubling the");
     println!("position roughly doubles the gross but more than triples the cost of");
     println!("selling what was seized.");

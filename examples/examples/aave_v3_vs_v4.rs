@@ -9,7 +9,7 @@
 //! ```
 
 use ank_accounting::TokenId;
-use ank_examples::{heading, hf, pct_bps, rate_ray_per_tick, usd, WAD};
+use ank_examples::{heading, hf, pct_bps, rate_ray_per_tick, usd, Knob, Params, WAD};
 use ank_protocol::{Action, Protocol};
 use ank_protocol_aave_v3 as v3;
 use ank_protocol_aave_v4 as v4;
@@ -24,15 +24,100 @@ const BORROWER: u64 = 1;
 const LP: u64 = 99;
 
 const TICKS_PER_YEAR: f64 = 365.0 * 24.0;
-const BASE_APR: f64 = 5.0;
-const YEAR: u64 = 365 * 24;
 
-/// 10 ETH at $3,000 backing $20,000 of debt.
-const COLLATERAL_ETH: u128 = 10;
-const DEBT_USDC: u128 = 20_000;
+/// Everything a reader might want to vary.
+fn knobs() -> Vec<Knob> {
+    vec![
+        Knob {
+            name: "collateral-eth",
+            default: "10",
+            help: "ETH posted in cases 1 and 3",
+        },
+        Knob {
+            name: "debt-usdc",
+            default: "20000",
+            help: "USDC borrowed in cases 1 and 2",
+        },
+        Knob {
+            name: "eth-price",
+            default: "3000",
+            help: "ETH price in USD",
+        },
+        Knob {
+            name: "alt-price",
+            default: "10",
+            help: "volatile token price in USD",
+        },
+        Knob {
+            name: "alt-collateral-usd",
+            default: "100000",
+            help: "volatile collateral value, case 2",
+        },
+        Knob {
+            name: "alt-risk-bps",
+            default: "20000",
+            help: "volatile collateral risk, bps",
+        },
+        Knob {
+            name: "base-apr",
+            default: "5",
+            help: "base borrow APR, percent",
+        },
+        Knob {
+            name: "days",
+            default: "365",
+            help: "days of accrual in cases 1 and 2",
+        },
+        Knob {
+            name: "distressed-debt",
+            default: "24000",
+            help: "USDC borrowed in case 3",
+        },
+        Knob {
+            name: "crash-price",
+            default: "2600",
+            help: "ETH price in case 3",
+        },
+    ]
+}
 
-fn build_v3() -> Result<v3::AaveV3> {
-    let rate = rate_ray_per_tick(BASE_APR, TICKS_PER_YEAR);
+struct Setup {
+    collateral_eth: u128,
+    debt_usdc: u128,
+    eth_price: u128,
+    alt_price: u128,
+    alt_collateral_usd: u128,
+    alt_risk_bps: u32,
+    base_apr: f64,
+    ticks: u64,
+    distressed_debt: u128,
+    crash_price: u128,
+}
+
+impl Setup {
+    fn from(p: &Params) -> Self {
+        Self {
+            collateral_eth: p.u128("collateral-eth"),
+            debt_usdc: p.u128("debt-usdc"),
+            eth_price: p.u128("eth-price").max(1),
+            alt_price: p.u128("alt-price").max(1),
+            alt_collateral_usd: p.u128("alt-collateral-usd"),
+            alt_risk_bps: p.u32("alt-risk-bps"),
+            base_apr: p.f64("base-apr"),
+            ticks: p.u64("days") * 24,
+            distressed_debt: p.u128("distressed-debt"),
+            crash_price: p.u128("crash-price"),
+        }
+    }
+
+    /// Volatile-token amount, in e18, worth `alt_collateral_usd`.
+    fn alt_units(&self) -> u128 {
+        self.alt_collateral_usd * WAD / self.alt_price
+    }
+}
+
+fn build_v3(s: &Setup) -> Result<v3::AaveV3> {
+    let rate = rate_ray_per_tick(s.base_apr, TICKS_PER_YEAR);
     let cfg = |price_e18: u128| v3::ReserveConfig {
         ltv_bps: 8_000,
         liq_threshold_bps: 8_500,
@@ -43,19 +128,19 @@ fn build_v3() -> Result<v3::AaveV3> {
         liq_bonus_bps: 500,
         protocol_fee_bps: 0,
     };
-    let mut p = v3::AaveV3::with_token(TokenId(ETH), cfg(3_000 * WAD), 0);
+    let mut p = v3::AaveV3::with_token(TokenId(ETH), cfg(s.eth_price * WAD), 0);
     p.add_token(TokenId(USDC), cfg(WAD), 0);
-    p.add_token(TokenId(ALT), cfg(10 * WAD), 0);
+    p.add_token(TokenId(ALT), cfg(s.alt_price * WAD), 0);
     Ok(p)
 }
 
-fn build_v4(collateral_risk_bps: u32) -> Result<v4::AaveV4> {
-    let rate = rate_ray_per_tick(BASE_APR, TICKS_PER_YEAR);
+fn build_v4(s: &Setup, collateral_risk_bps: u32) -> Result<v4::AaveV4> {
+    let rate = rate_ray_per_tick(s.base_apr, TICKS_PER_YEAR);
     let mut p = v4::AaveV4::new();
     for (tok, price, risk) in [
-        (ETH, 3_000 * WAD, 0),
+        (ETH, s.eth_price * WAD, 0),
         (USDC, WAD, 0),
-        (ALT, 10 * WAD, collateral_risk_bps),
+        (ALT, s.alt_price * WAD, collateral_risk_bps),
     ] {
         p.add_hub_asset(
             TokenId(tok),
@@ -78,7 +163,12 @@ fn build_v4(collateral_risk_bps: u32) -> Result<v4::AaveV4> {
             },
         )?;
     }
-    p.supply("main", LP, TokenId(USDC), 5_000_000 * WAD)?;
+    p.supply(
+        "main",
+        LP,
+        TokenId(USDC),
+        s.debt_usdc.max(s.distressed_debt).saturating_mul(1_000) * WAD,
+    )?;
     Ok(p)
 }
 
@@ -91,28 +181,35 @@ fn v3_field(v: &serde_json::Value, key: &str) -> u128 {
 }
 
 fn main() -> Result<()> {
-    heading("Case 1 — pristine collateral (ETH), one year");
+    let params = Params::parse("aave_v3_vs_v4", knobs());
+    let s = Setup::from(&params);
+    params.report();
+
+    let days = params.u64("days");
+    heading(&format!("Case 1 — pristine collateral (ETH), {days} days"));
     println!("Where V4 should look almost exactly like V3.\n");
 
-    let mut a = build_v3()?;
+    let mut a = build_v3(&s)?;
     a.execute(
         0,
         BORROWER,
         Action::Custom(
-            json!({"kind":"deposit","token":ETH,"amount":(COLLATERAL_ETH*WAD).to_string()}),
+            json!({"kind":"deposit","token":ETH,"amount":(s.collateral_eth*WAD).to_string()}),
         ),
     )?;
     a.execute(
         0,
         BORROWER,
-        Action::Custom(json!({"kind":"borrow","token":USDC,"amount":(DEBT_USDC*WAD).to_string()})),
+        Action::Custom(
+            json!({"kind":"borrow","token":USDC,"amount":(s.debt_usdc*WAD).to_string()}),
+        ),
     )?;
 
-    let mut b = build_v4(0)?;
-    b.supply("main", BORROWER, TokenId(ETH), COLLATERAL_ETH * WAD)?;
-    b.borrow("main", BORROWER, TokenId(USDC), DEBT_USDC * WAD)?;
+    let mut b = build_v4(&s, 0)?;
+    b.supply("main", BORROWER, TokenId(ETH), s.collateral_eth * WAD)?;
+    b.borrow("main", BORROWER, TokenId(USDC), s.debt_usdc * WAD)?;
 
-    for t in 1..=YEAR {
+    for t in 1..=s.ticks {
         a.on_tick(t)?;
         b.on_tick(t)?;
     }
@@ -121,14 +218,14 @@ fn main() -> Result<()> {
     let v3_debt = v3_field(&av, "debt_value_e18");
     let v4_debt = b.debt_value_e18("main", BORROWER);
     println!(
-        "{:>6}  {:>14}  {:>12}",
-        "model", "debt after 1y", "effective"
+        "{:>6}  {:>16}  {:>12}",
+        "model", "debt at horizon", "effective"
     );
     for (name, d) in [("V3", v3_debt), ("V4", v4_debt)] {
         println!(
-            "{name:>6}  {:>14}  {:>11.2}%",
+            "{name:>6}  {:>16}  {:>11.2}%",
             usd(d),
-            (d as f64 / (DEBT_USDC * WAD) as f64 - 1.0) * 100.0
+            (d as f64 / (s.debt_usdc * WAD) as f64 - 1.0) * 100.0
         );
     }
     println!("\nWith zero collateral risk V4's premium stream is zero, so the two");
@@ -136,25 +233,31 @@ fn main() -> Result<()> {
     println!("mean the base accrual differs, not the mechanism.");
 
     heading("Case 2 — the same loan against a volatile asset");
-    println!("$100k of a 200%-risk token instead of ETH. V3 cannot express this.\n");
+    println!(
+        "{} of a {:.0}%-risk token instead of ETH. V3 cannot express this.\n",
+        usd(s.alt_collateral_usd * WAD),
+        f64::from(s.alt_risk_bps) / 100.0
+    );
 
-    let mut a = build_v3()?;
+    let mut a = build_v3(&s)?;
     a.execute(
         0,
         BORROWER,
-        Action::Custom(json!({"kind":"deposit","token":ALT,"amount":(10_000u128*WAD).to_string()})),
+        Action::Custom(json!({"kind":"deposit","token":ALT,"amount":s.alt_units().to_string()})),
     )?;
     a.execute(
         0,
         BORROWER,
-        Action::Custom(json!({"kind":"borrow","token":USDC,"amount":(DEBT_USDC*WAD).to_string()})),
+        Action::Custom(
+            json!({"kind":"borrow","token":USDC,"amount":(s.debt_usdc*WAD).to_string()}),
+        ),
     )?;
 
-    let mut b = build_v4(20_000)?;
-    b.supply("main", BORROWER, TokenId(ALT), 10_000 * WAD)?;
-    b.borrow("main", BORROWER, TokenId(USDC), DEBT_USDC * WAD)?;
+    let mut b = build_v4(&s, s.alt_risk_bps)?;
+    b.supply("main", BORROWER, TokenId(ALT), s.alt_units())?;
+    b.borrow("main", BORROWER, TokenId(USDC), s.debt_usdc * WAD)?;
 
-    for t in 1..=YEAR {
+    for t in 1..=s.ticks {
         a.on_tick(t)?;
         b.on_tick(t)?;
     }
@@ -164,21 +267,21 @@ fn main() -> Result<()> {
     let v4_debt = b.debt_value_e18("main", BORROWER);
     let bv = b.view_user(BORROWER);
     println!(
-        "{:>6}  {:>14}  {:>12}  {:>10}",
-        "model", "debt after 1y", "effective", "premium"
+        "{:>6}  {:>16}  {:>12}  {:>10}",
+        "model", "debt at horizon", "effective", "premium"
     );
     println!(
-        "{:>6}  {:>14}  {:>11.2}%  {:>10}",
+        "{:>6}  {:>16}  {:>11.2}%  {:>10}",
         "V3",
         usd(v3_debt),
-        (v3_debt as f64 / (DEBT_USDC * WAD) as f64 - 1.0) * 100.0,
+        (v3_debt as f64 / (s.debt_usdc * WAD) as f64 - 1.0) * 100.0,
         "n/a"
     );
     println!(
-        "{:>6}  {:>14}  {:>11.2}%  {:>10}",
+        "{:>6}  {:>16}  {:>11.2}%  {:>10}",
         "V4",
         usd(v4_debt),
-        (v4_debt as f64 / (DEBT_USDC * WAD) as f64 - 1.0) * 100.0,
+        (v4_debt as f64 / (s.debt_usdc * WAD) as f64 - 1.0) * 100.0,
         pct_bps(bv["spokes"]["main"]["risk_premium_bps"].as_u64().unwrap() as u32),
     );
     println!(
@@ -191,20 +294,22 @@ fn main() -> Result<()> {
     heading("Case 3 — liquidating the same distressed position");
 
     // Collateral falls until the position is liquidatable in both models.
-    let crash = 2_600u128;
+    let crash = s.crash_price;
 
-    let mut a = build_v3()?;
+    let mut a = build_v3(&s)?;
     a.execute(
         0,
         BORROWER,
         Action::Custom(
-            json!({"kind":"deposit","token":ETH,"amount":(COLLATERAL_ETH*WAD).to_string()}),
+            json!({"kind":"deposit","token":ETH,"amount":(s.collateral_eth*WAD).to_string()}),
         ),
     )?;
     a.execute(
         0,
         BORROWER,
-        Action::Custom(json!({"kind":"borrow","token":USDC,"amount":(24_000u128*WAD).to_string()})),
+        Action::Custom(
+            json!({"kind":"borrow","token":USDC,"amount":(s.distressed_debt*WAD).to_string()}),
+        ),
     )?;
     a.execute(
         0,
@@ -212,9 +317,9 @@ fn main() -> Result<()> {
         Action::Custom(json!({"kind":"set_price","token":ETH,"price_e18":(crash*WAD).to_string()})),
     )?;
 
-    let mut b = build_v4(0)?;
-    b.supply("main", BORROWER, TokenId(ETH), COLLATERAL_ETH * WAD)?;
-    b.borrow("main", BORROWER, TokenId(USDC), 24_000 * WAD)?;
+    let mut b = build_v4(&s, 0)?;
+    b.supply("main", BORROWER, TokenId(ETH), s.collateral_eth * WAD)?;
+    b.borrow("main", BORROWER, TokenId(USDC), s.distressed_debt * WAD)?;
     b.set_price(TokenId(ETH), crash * WAD)?;
 
     let av = a.view_user(BORROWER);
