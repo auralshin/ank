@@ -15,7 +15,7 @@
 //! ```
 
 use ank_accounting::TokenId;
-use ank_examples::{heading, hf, usd, WAD};
+use ank_examples::{heading, hf, usd, Knob, Params, WAD};
 use ank_ingest::{subgraph, TargetModel};
 use ank_protocol::Protocol;
 use ank_protocol_aave_v4 as v4;
@@ -26,9 +26,59 @@ const RAY: u128 = 1_000_000_000_000_000_000_000_000_000;
 const BORROWER: u64 = 1;
 const LP: u64 = 99;
 
+/// Everything a reader might want to vary.
+///
+/// The reserve parameters themselves come from the response, not from here —
+/// that is the point of the example. These cover the position placed against
+/// them and the two inputs a subgraph cannot supply.
+fn knobs() -> Vec<Knob> {
+    vec![
+        Knob {
+            name: "eth-usd",
+            default: "3000",
+            help: "ETH price used to convert the feed",
+        },
+        Knob {
+            name: "collateral-eth",
+            default: "10",
+            help: "WETH the borrower supplies",
+        },
+        Knob {
+            name: "borrow-usdc",
+            default: "18000",
+            help: "USDC the borrower draws",
+        },
+        Knob {
+            name: "wsteth-supply",
+            default: "5",
+            help: "wstETH added as a second leg",
+        },
+        Knob {
+            name: "wsteth-ratio-bps",
+            default: "11800",
+            help: "wstETH price as bps of ETH",
+        },
+        Knob {
+            name: "wsteth-risk-bps",
+            default: "2500",
+            help: "modelled wstETH collateral risk, bps",
+        },
+        Knob {
+            name: "credit-line",
+            default: "50000000",
+            help: "spoke credit line, USD",
+        },
+        Knob {
+            name: "stress-prices",
+            default: "2600,2300,2000",
+            help: "ETH prices stressed, USD",
+        },
+    ]
+}
+
 /// Stands in for the GraphQL client. Replace with a real POST to
 /// `subgraph::gateway_url(&api_key, subgraph::ids::ETHEREUM_V3)`.
-fn fetch_reserves() -> String {
+fn fetch_reserves(eth_usd: u128, wsteth_ratio_bps: u128) -> String {
     format!(
         r#"{{"data":{{"reserves":[
       {{"id":"0xc02a","symbol":"WETH","decimals":18,
@@ -54,13 +104,18 @@ fn fetch_reserves() -> String {
         usdc = RAY * 61 / 1000,  // 6.1%
         wsteth = RAY * 3 / 1000, // 0.3%
         one = WAD,
-        usdc_px = WAD / 3_000,
-        wsteth_px = WAD * 118 / 100, // wstETH trades above ETH
+        usdc_px = WAD / eth_usd,
+        wsteth_px = WAD * wsteth_ratio_bps / 10_000, // wstETH trades above ETH
     )
 }
 
 fn main() -> Result<()> {
-    let eth_usd = 3_000 * WAD;
+    let params = Params::parse("aave_live_state", knobs());
+    params.report();
+
+    let eth_price = params.u128("eth-usd").max(1);
+    let ratio_bps = u128::from(params.u32("wsteth-ratio-bps"));
+    let eth_usd = eth_price * WAD;
 
     // Symbols not listed here are skipped rather than assigned an invented id.
     let opts = subgraph::MappingOptions::default()
@@ -70,12 +125,16 @@ fn main() -> Result<()> {
         .eth_usd_e18(eth_usd)
         .ticks_per_year(365 * 24)
         .spoke("core")
-        .credit_line_e18(50_000_000 * WAD)
+        .credit_line_e18(params.u128("credit-line") * WAD)
         // The subgraph has no collateral-risk field, so this is a modelling
         // input rather than observed data.
-        .risk_bps("wstETH", 2_500);
+        .risk_bps("wstETH", params.u32("wsteth-risk-bps"));
 
-    let snapshot = subgraph::snapshot_from_response(&fetch_reserves(), 1_704_067_200, &opts)?;
+    let snapshot = subgraph::snapshot_from_response(
+        &fetch_reserves(eth_price, ratio_bps),
+        1_704_067_200,
+        &opts,
+    )?;
 
     heading("Reserves as the deployment reports them");
     println!(
@@ -109,9 +168,20 @@ fn main() -> Result<()> {
     }
 
     heading("A position against those real parameters");
-    market.supply("core", LP, TokenId(2), 20_000_000 * WAD)?;
-    market.supply("core", BORROWER, TokenId(1), 10 * WAD)?;
-    market.borrow("core", BORROWER, TokenId(2), 18_000 * WAD)?;
+    let borrow_usdc = params.u128("borrow-usdc");
+    market.supply(
+        "core",
+        LP,
+        TokenId(2),
+        borrow_usdc.saturating_mul(1_000) * WAD,
+    )?;
+    market.supply(
+        "core",
+        BORROWER,
+        TokenId(1),
+        params.u128("collateral-eth") * WAD,
+    )?;
+    market.borrow("core", BORROWER, TokenId(2), borrow_usdc * WAD)?;
 
     let show = |m: &v4::AaveV4, label: &str| {
         println!(
@@ -124,7 +194,12 @@ fn main() -> Result<()> {
     show(&market, "WETH only");
 
     // wstETH carries a modelled risk premium; WETH does not.
-    market.supply("core", BORROWER, TokenId(3), 5 * WAD)?;
+    market.supply(
+        "core",
+        BORROWER,
+        TokenId(3),
+        params.u128("wsteth-supply") * WAD,
+    )?;
     show(&market, "+ wstETH");
     let v = market.view_user(BORROWER);
     println!(
@@ -134,9 +209,10 @@ fn main() -> Result<()> {
 
     heading("Stressing that position");
     println!("Both legs are ETH-correlated, so they fall together.\n");
-    for price in [2_600u128, 2_300, 2_000] {
+    for price in params.list("stress-prices") {
+        let price = price.max(0.0) as u128;
         market.set_price(TokenId(1), price * WAD)?;
-        market.set_price(TokenId(3), price * 118 / 100 * WAD)?;
+        market.set_price(TokenId(3), price * ratio_bps / 10_000 * WAD)?;
         show(&market, &format!("ETH ${price}"));
     }
 

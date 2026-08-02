@@ -22,9 +22,9 @@
 //! ```
 
 use ank_accounting::TokenId;
-use ank_examples::{heading, usd, WAD};
+use ank_examples::{heading, usd, Knob, Params, WAD};
 use ank_protocol_aave_v4 as v4;
-use anyhow::Result;
+use anyhow::{bail, Result};
 
 const ETH: TokenId = TokenId(1);
 const USDC: TokenId = TokenId(2);
@@ -32,13 +32,112 @@ const LP: u64 = 99;
 const BORROWER: u64 = 1;
 const LIQUIDATOR: u64 = 9;
 
-const LIQ_THRESHOLD_BPS: u128 = 8_500;
-const COLLATERAL_ETH: u128 = 10;
-const DEBT_USDC: u128 = 24_000;
+/// Everything a reader might want to vary.
+fn knobs() -> Vec<Knob> {
+    vec![
+        Knob {
+            name: "collateral-eth",
+            default: "10",
+            help: "ETH posted as collateral",
+        },
+        Knob {
+            name: "debt-usdc",
+            default: "24000",
+            help: "USDC borrowed against it",
+        },
+        Knob {
+            name: "start-price",
+            default: "3000",
+            help: "ETH price the position opens at",
+        },
+        Knob {
+            name: "ltv-bps",
+            default: "8000",
+            help: "loan-to-value, bps",
+        },
+        Knob {
+            name: "liq-threshold-bps",
+            default: "8500",
+            help: "liquidation threshold, bps",
+        },
+        Knob {
+            name: "max-bonus-bps",
+            default: "11000",
+            help: "max liquidation bonus, bps",
+        },
+        Knob {
+            name: "sweep-from",
+            default: "1800",
+            help: "lowest ETH price swept",
+        },
+        Knob {
+            name: "sweep-step",
+            default: "50",
+            help: "price step of the sweep",
+        },
+    ]
+}
 
-fn scenario(eth_price: u128) -> Result<v4::AaveV4> {
+struct Scenario {
+    collateral_eth: u128,
+    debt_usdc: u128,
+    start_price: u128,
+    ltv_bps: u16,
+    liq_threshold_bps: u16,
+    max_bonus_bps: u32,
+}
+
+impl Scenario {
+    fn from(p: &Params) -> Self {
+        Self {
+            collateral_eth: p.u128("collateral-eth"),
+            debt_usdc: p.u128("debt-usdc"),
+            start_price: p.u128("start-price"),
+            ltv_bps: p.u32("ltv-bps") as u16,
+            liq_threshold_bps: p.u32("liq-threshold-bps") as u16,
+            max_bonus_bps: p.u32("max-bonus-bps"),
+        }
+    }
+
+    /// Reject a combination the protocol would refuse before the sweep starts.
+    ///
+    /// The underlying errors are accurate but name neither the knob at fault nor
+    /// the bound it crossed, which is unhelpful when tuning from the shell.
+    fn check(&self) -> Result<()> {
+        let max_borrow = self.collateral_eth * self.start_price * u128::from(self.ltv_bps) / 10_000;
+        if self.debt_usdc > max_borrow {
+            bail!(
+                "--debt-usdc={} exceeds borrowing power at open: {} ETH x ${} x {:.0}% LTV = ${}.\n\
+                 Raise --collateral-eth or --ltv-bps, or lower --debt-usdc.",
+                self.debt_usdc,
+                self.collateral_eth,
+                self.start_price,
+                f64::from(self.ltv_bps) / 100.0,
+                max_borrow
+            );
+        }
+        if self.liq_threshold_bps < self.ltv_bps {
+            bail!(
+                "--liq-threshold-bps={} is below --ltv-bps={}, so a position is liquidatable \
+                 the moment it opens.",
+                self.liq_threshold_bps,
+                self.ltv_bps
+            );
+        }
+        if self.max_bonus_bps < 10_000 {
+            bail!(
+                "--max-bonus-bps={} is below 10000; the factor encodes 100% plus the bonus, \
+                 so 11000 means a 10% bonus.",
+                self.max_bonus_bps
+            );
+        }
+        Ok(())
+    }
+}
+
+fn scenario_at(s: &Scenario, eth_price: u128) -> Result<v4::AaveV4> {
     let mut p = v4::AaveV4::new();
-    for (tok, price) in [(ETH, 3_000 * WAD), (USDC, WAD)] {
+    for (tok, price) in [(ETH, s.start_price * WAD), (USDC, WAD)] {
         p.add_hub_asset(
             tok,
             v4::HubAssetConfig {
@@ -48,27 +147,43 @@ fn scenario(eth_price: u128) -> Result<v4::AaveV4> {
             },
         )?;
     }
-    p.add_spoke("main", v4::LiquidationConfig::default());
+    p.add_spoke(
+        "main",
+        v4::LiquidationConfig {
+            max_liquidation_bonus_bps: s.max_bonus_bps,
+            ..v4::LiquidationConfig::default()
+        },
+    );
     for tok in [ETH, USDC] {
         p.add_spoke_reserve(
             "main",
             tok,
             v4::SpokeReserveConfig {
-                ltv_bps: 8_000,
-                liq_threshold_bps: LIQ_THRESHOLD_BPS as u16,
-                credit_line_e18: 10_000_000 * WAD,
+                ltv_bps: s.ltv_bps,
+                liq_threshold_bps: s.liq_threshold_bps,
+                credit_line_e18: u128::MAX / 4,
             },
         )?;
     }
-    p.supply("main", LP, USDC, 5_000_000 * WAD)?;
-    p.supply("main", BORROWER, ETH, COLLATERAL_ETH * WAD)?;
-    p.borrow("main", BORROWER, USDC, DEBT_USDC * WAD)?;
+    p.supply("main", LP, USDC, s.debt_usdc.saturating_mul(1_000) * WAD)?;
+    p.supply("main", BORROWER, ETH, s.collateral_eth * WAD)?;
+    p.borrow("main", BORROWER, USDC, s.debt_usdc * WAD)?;
     p.set_price(ETH, eth_price * WAD)?;
     Ok(p)
 }
 
 fn main() -> Result<()> {
-    heading("Position: 10 ETH collateral, $24,000 debt, 85% liquidation threshold");
+    let params = Params::parse("aave_v4_liquidation_frontier", knobs());
+    let s = Scenario::from(&params);
+    params.report();
+    s.check()?;
+
+    heading(&format!(
+        "Position: {} ETH collateral, {} debt, {:.2}% liquidation threshold",
+        s.collateral_eth,
+        usd(s.debt_usdc * WAD),
+        s.liq_threshold_bps as f64 / 100.0
+    ));
     println!("Sweeping the ETH price down and liquidating once at each level.\n");
 
     println!(
@@ -78,8 +193,10 @@ fn main() -> Result<()> {
 
     let mut frontier: Option<u128> = None;
 
-    for price in (1_800..=3_000).rev().step_by(50) {
-        let mut p = scenario(price)?;
+    let from = params.u128("sweep-from").min(s.start_price);
+    let step = params.u128("sweep-step").max(1) as usize;
+    for price in (from..=s.start_price).rev().step_by(step) {
+        let mut p = scenario_at(&s, price)?;
         let hf_before = p.health_factor_bps("main", BORROWER);
         if hf_before >= 10_000 {
             continue;
@@ -130,8 +247,10 @@ fn main() -> Result<()> {
     }
 
     heading("The frontier");
+    let bonus_pct = (s.max_bonus_bps as f64 - 10_000.0) / 100.0;
+    let coverage_limit = s.max_bonus_bps as f64 / 10_000.0;
     println!("Liquidation stops helping once collateral/debt drops below 1 + bonus.");
-    println!("With a 10% max bonus that is a coverage ratio of 1.1000x.");
+    println!("With a {bonus_pct:.2}% max bonus that is a coverage ratio of {coverage_limit:.4}x.");
     match frontier {
         Some(c) => println!(
             "Observed first value-destroying liquidation at coverage {:.4}x.",
@@ -144,9 +263,19 @@ fn main() -> Result<()> {
     println!("The gap between the liquidation threshold and the point of no return");
     println!("is the real safety margin, and it is set by the bonus, not the LTV:");
     println!();
-    println!("  liquidation starts at   collateral/debt = 1 / 0.85    = 1.1765x");
-    println!("  liquidation stops working at             1 + 0.10    = 1.1000x");
-    println!("  usable window                                        = 0.0765x");
+    let starts_at = 10_000.0 / s.liq_threshold_bps as f64;
+    println!(
+        "  liquidation starts at   collateral/debt = 1 / {:.4}    = {starts_at:.4}x",
+        s.liq_threshold_bps as f64 / 10_000.0
+    );
+    println!(
+        "  liquidation stops working at             1 + {:.4}    = {coverage_limit:.4}x",
+        bonus_pct / 100.0
+    );
+    println!(
+        "  usable window                                        = {:.4}x",
+        starts_at - coverage_limit
+    );
     println!();
     println!("That window is how far the price may fall *between* the position");
     println!("becoming liquidatable and becoming unrecoverable. Widen it by");

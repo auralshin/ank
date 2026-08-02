@@ -9,7 +9,7 @@
 //! ```
 
 use ank_accounting::TokenId;
-use ank_examples::{heading, usd, WAD};
+use ank_examples::{heading, usd, Knob, Params, WAD};
 use ank_protocol::Protocol;
 use ank_protocol_aave_v4 as v4;
 use anyhow::Result;
@@ -22,14 +22,74 @@ const LP: u64 = 99;
 const BLUECHIP_USER: u64 = 1;
 const DEGEN_USER: u64 = 2;
 
+/// MEME trades at one cent.
+const MEME_PRICE_E18: u128 = WAD / 100;
+
+/// Everything a reader might want to vary.
+fn knobs() -> Vec<Knob> {
+    vec![
+        Knob {
+            name: "lp-usdc",
+            default: "1000000",
+            help: "USDC the LP supplies to the Hub",
+        },
+        Knob {
+            name: "degen-credit-line",
+            default: "50000",
+            help: "USDC the degen spoke may draw",
+        },
+        Knob {
+            name: "degen-collateral-usd",
+            default: "100000",
+            help: "MEME value the borrower posts",
+        },
+        Knob {
+            name: "degen-borrow",
+            default: "20000",
+            help: "USDC the degen borrower takes",
+        },
+        Knob {
+            name: "degen-retry",
+            default: "40000",
+            help: "second draw, to test the credit line",
+        },
+        Knob {
+            name: "bluechip-borrow",
+            default: "200000",
+            help: "USDC the bluechip borrower takes",
+        },
+        Knob {
+            name: "meme-risk-bps",
+            default: "80000",
+            help: "MEME collateral risk, bps",
+        },
+        Knob {
+            name: "degen-ltv-bps",
+            default: "2000",
+            help: "degen spoke loan-to-value, bps",
+        },
+    ]
+}
+
 fn main() -> Result<()> {
+    let params = Params::parse("aave_v4_hub_spoke", knobs());
+    params.report();
+
+    let lp_usdc = params.u128("lp-usdc");
+    let degen_line = params.u128("degen-credit-line");
+    let degen_collateral = params.u128("degen-collateral-usd");
+    let degen_borrow = params.u128("degen-borrow");
+    let degen_retry = params.u128("degen-retry");
+    let bluechip_borrow = params.u128("bluechip-borrow");
+    let degen_ltv = params.u32("degen-ltv-bps") as u16;
+
     let mut p = v4::AaveV4::new();
     let rate = ank_examples::RAY / 1_000_000;
 
     for (tok, price, risk) in [
         (ETH, 3_000 * WAD, 0u32),
         (USDC, WAD, 0),
-        (MEME, WAD / 100, 80_000),
+        (MEME, MEME_PRICE_E18, params.u32("meme-risk-bps")),
     ] {
         p.add_hub_asset(
             tok,
@@ -50,7 +110,7 @@ fn main() -> Result<()> {
             v4::SpokeReserveConfig {
                 ltv_bps: 8_000,
                 liq_threshold_bps: 8_500,
-                credit_line_e18: 1_000_000 * WAD,
+                credit_line_e18: lp_usdc * WAD,
             },
         )?;
     }
@@ -62,32 +122,46 @@ fn main() -> Result<()> {
         "degen",
         MEME,
         v4::SpokeReserveConfig {
-            ltv_bps: 2_000,
-            liq_threshold_bps: 3_000,
-            credit_line_e18: 1_000_000 * WAD,
+            ltv_bps: degen_ltv,
+            liq_threshold_bps: degen_ltv + 1_000,
+            credit_line_e18: lp_usdc * WAD,
         },
     )?;
     p.add_spoke_reserve(
         "degen",
         USDC,
         v4::SpokeReserveConfig {
-            ltv_bps: 2_000,
-            liq_threshold_bps: 3_000,
-            credit_line_e18: 50_000 * WAD, // the blast radius
+            ltv_bps: degen_ltv,
+            liq_threshold_bps: degen_ltv + 1_000,
+            credit_line_e18: degen_line * WAD, // the blast radius
         },
     )?;
 
-    heading("One LP supplies $1,000,000 of USDC through the bluechip spoke");
-    p.supply("bluechip", LP, USDC, 1_000_000 * WAD)?;
+    heading(&format!(
+        "One LP supplies {} of USDC through the bluechip spoke",
+        usd(lp_usdc * WAD)
+    ));
+    p.supply("bluechip", LP, USDC, lp_usdc * WAD)?;
     println!(
         "hub USDC available: {}",
         usd(p.available_liquidity_e18(USDC))
     );
 
     heading("A degen-spoke borrower draws that same liquidity");
-    p.supply("degen", DEGEN_USER, MEME, 10_000_000 * WAD)?; // $100,000 of MEME
-    p.borrow("degen", DEGEN_USER, USDC, 20_000 * WAD)?;
-    println!("borrowed $20,000 against MEME collateral in a different market");
+    // Token amount derived from value, so the price stays an implementation
+    // detail of this example rather than a number to keep in sync.
+    p.supply(
+        "degen",
+        DEGEN_USER,
+        MEME,
+        ank_math::mul_div_small(degen_collateral * WAD, WAD, MEME_PRICE_E18),
+    )?;
+    p.borrow("degen", DEGEN_USER, USDC, degen_borrow * WAD)?;
+    println!(
+        "borrowed {} against {} of MEME collateral in a different market",
+        usd(degen_borrow * WAD),
+        usd(degen_collateral * WAD)
+    );
     println!(
         "hub USDC available: {}",
         usd(p.available_liquidity_e18(USDC))
@@ -96,17 +170,34 @@ fn main() -> Result<()> {
     println!("still backs it — which is the point, and also the risk.");
 
     heading("The credit line is what bounds that risk");
-    match p.borrow("degen", DEGEN_USER, USDC, 40_000 * WAD) {
-        Ok(_) => println!("unexpectedly allowed"),
+    println!("trying to draw a further {}:", usd(degen_retry * WAD));
+    match p.borrow("degen", DEGEN_USER, USDC, degen_retry * WAD) {
+        Ok(_) => println!("allowed — still inside the credit line"),
         Err(e) => println!("refused: {e}"),
     }
-    println!("\nThe degen spoke can never pull more than $50,000 of USDC from a");
-    println!("$1,000,000 Hub, no matter how much MEME collateral is posted.");
+    println!(
+        "\nThe degen spoke can never pull more than {} of USDC from a",
+        usd(degen_line * WAD)
+    );
+    println!(
+        "{} Hub, no matter how much MEME collateral is posted.",
+        usd(lp_usdc * WAD)
+    );
 
     heading("Meanwhile the bluechip spoke borrows freely");
-    p.supply("bluechip", BLUECHIP_USER, ETH, 100 * WAD)?;
-    p.borrow("bluechip", BLUECHIP_USER, USDC, 200_000 * WAD)?;
-    println!("bluechip borrowed $200,000 — 4x the degen cap, same Hub");
+    // Enough ETH to stay well inside LTV whatever the borrow is set to.
+    p.supply(
+        "bluechip",
+        BLUECHIP_USER,
+        ETH,
+        bluechip_borrow * WAD / 1_000,
+    )?;
+    p.borrow("bluechip", BLUECHIP_USER, USDC, bluechip_borrow * WAD)?;
+    println!(
+        "bluechip borrowed {} — {:.1}x the degen cap, same Hub",
+        usd(bluechip_borrow * WAD),
+        bluechip_borrow as f64 / degen_line.max(1) as f64
+    );
     println!(
         "hub USDC available: {}",
         usd(p.available_liquidity_e18(USDC))
